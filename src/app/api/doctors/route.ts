@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { doctorSchema, type Doctor } from "@/lib/cura";
+import { listCallBotHospitalsNear } from "@/lib/call-bot-hospitals";
 
 const requestSchema = z.object({
   specialist: z.string().min(1),
@@ -114,6 +115,29 @@ export async function POST(request: Request) {
           : null,
       }),
     );
+
+    // Text Search only returns its own top-ranked handful of results, and that ranking is a
+    // black box — an onboarded (AI-callable) hospital can be genuinely nearby and still not
+    // make the cut. Force-include any onboarded hospital actually within the same radius used
+    // for locationBias above, so "is AI booking available" never depends on Google's ranking
+    // for this particular query wording.
+    const alreadyIncluded = new Set(doctors.map((d) => d.placeId));
+    for (const hospital of listCallBotHospitalsNear(latitude, longitude, 10)) {
+      if (hospital.placeId && alreadyIncluded.has(hospital.placeId)) continue;
+      doctors.push(
+        doctorSchema.parse({
+          placeId: hospital.placeId ?? hospital.id,
+          name: hospital.name,
+          address: hospital.address,
+          rating: null,
+          userRatingCount: null,
+          isOpenNow: null,
+          mapsUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(hospital.name)}`,
+          phoneNumber: hospital.phoneNumber,
+          distanceKm: Math.round(hospital.distanceKm * 10) / 10,
+        }),
+      );
+    }
 
     // Nearest first; results without a location sink to the end.
     doctors.sort((a, b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity));

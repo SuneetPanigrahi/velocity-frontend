@@ -16,7 +16,10 @@ export const bookingSummarySchema = z.object({
   date: z.string().nullable(),
   time: z.string().nullable(),
   consultationType: z.string().nullable(),
-  referenceNumber: z.string().nullable(),
+  // The clinic's own appointment/confirmation ID — required for a "success" status. A verbal
+  // "yes, it's booked" alone is never enough to trust; see the enforcement in generateAgentTurn
+  // and finalizeIncompleteCall below, which downgrade any "success" missing this to "failed".
+  appointmentId: z.string().nullable(),
   status: z.enum(["success", "failed"]),
   reason: z.string().nullable(),
 });
@@ -47,6 +50,10 @@ export type CallState = {
   summary: BookingSummary | null;
   turns: number;
   silentTurns: number;
+  // Whether the agent has already been forced to push back once on an unconfirmed "yes" and
+  // ask for an appointment ID (see generateAgentTurn). Only one forced retry per call — if the
+  // clinic still won't give an ID after that, the booking is marked failed.
+  idRetryUsed: boolean;
   clinicName: string;
   callSid: string | null;
 };
@@ -77,6 +84,7 @@ export function createCallState(id: string, input: AgentInput): CallState {
     summary: null,
     turns: 0,
     silentTurns: 0,
+    idRetryUsed: false,
     clinicName: input.clinicName,
     callSid: null,
   };
@@ -105,7 +113,7 @@ export function markCallFailed(id: string, reason: string) {
     date: null,
     time: null,
     consultationType: null,
-    referenceNumber: null,
+    appointmentId: null,
     status: "failed",
     reason,
   };
@@ -147,6 +155,13 @@ export async function finalizeIncompleteCall(id: string) {
     if (!text) throw new Error("Empty response from model");
 
     const summary = bookingSummarySchema.parse(JSON.parse(text));
+    // Same rule as the live call path (generateAgentTurn below): a "success" without an actual
+    // appointment ID from the clinic isn't a confirmed booking, it's just the model guessing
+    // optimistically from an ambiguous transcript.
+    if (summary.status === "success" && !summary.appointmentId?.trim()) {
+      summary.status = "failed";
+      summary.reason = "The call ended before an appointment ID was confirmed, so this wasn't counted as a confirmed booking.";
+    }
     state.status = summary.status;
     state.summary = summary;
   } catch (error) {
@@ -186,7 +201,9 @@ YOUR GOALS
 3. Explain the medical specialty required.
 4. Ask for the earliest appointment.
 5. If the requested time is unavailable, negotiate another slot.
-6. Confirm Doctor Name, Hospital, Date, Time, Consultation Type, and Reference Number if available.
+6. Confirm Doctor Name, Hospital, Date, Time, Consultation Type, and — most importantly — a
+   specific Appointment ID or confirmation number. A booking is not considered confirmed
+   without one.
 7. Repeat the final booking details.
 8. Thank the receptionist.
 
@@ -200,10 +217,17 @@ severity above. If severity is an emergency, request the earliest available cons
 the call is clearly going nowhere (wrong number, no such service, hostile refusal), end
 politely and mark the booking failed.
 
+Never mark a booking "success" just because the clinic says "yes", "it's booked", or similar —
+that is not confirmation by itself. Before you consider the booking done, explicitly ask:
+"Could you give me an appointment ID or confirmation number for our records?" Only set status
+to "success" once you actually have a specific ID or number to put in appointmentId. If, after
+you ask, the clinic still can't give you one, the booking is not confirmed — end the call and
+mark status "failed", explaining why in "reason".
+
 OUTPUT FORMAT
 
 Every turn, respond with JSON: { "say": string, "done": boolean, "summary": null | {
-"doctor", "hospital", "date", "time", "consultationType", "referenceNumber", "status":
+"doctor", "hospital", "date", "time", "consultationType", "appointmentId", "status":
 "success" | "failed", "reason" } }. "say" is only what you would actually say out loud next —
 one or two sentences, no stage directions. Set "done": true and fill in "summary" only once the
 call has reached a real end state (booked, or clearly failed) — that is the final turn, right
@@ -236,7 +260,7 @@ export async function generateAgentTurn(state: CallState, clinicUtterance: strin
       date: null,
       time: null,
       consultationType: null,
-      referenceNumber: null,
+      appointmentId: null,
       status: "failed",
       reason: state.silentTurns >= MAX_SILENT_TURNS ? "No response from the clinic." : "Call exceeded the maximum number of turns.",
     };
@@ -264,21 +288,53 @@ export async function generateAgentTurn(state: CallState, clinicUtterance: strin
   if (!text) throw new Error("Empty response from model");
 
   const parsed = agentTurnSchema.parse(JSON.parse(text));
+
+  // The model is instructed not to do this, but instructions aren't enforcement — trust the
+  // code, not the prompt, for the one thing that actually matters here: no appointment ID, no
+  // confirmed booking. Computed before pushing to the transcript, since a caught case doesn't
+  // use parsed.say as-is (see below).
+  const unconfirmedSuccess = parsed.done && parsed.summary?.status === "success" && !parsed.summary.appointmentId?.trim();
+
+  // First time this happens on this call: don't accept it, push back once and ask directly —
+  // gives the clinic a real chance to provide an ID before we give up on the booking.
+  if (unconfirmedSuccess && !state.idRetryUsed) {
+    state.idRetryUsed = true;
+    const say = "Before we finish up — could you give me a specific appointment ID or confirmation number for our records?";
+    state.transcript.push({ speaker: "agent", text: say });
+    state.turns += 1;
+    return { say, done: false };
+  }
+
   state.transcript.push({ speaker: "agent", text: parsed.say });
   state.turns += 1;
 
   if (parsed.done) {
-    state.status = parsed.summary?.status === "success" ? "success" : "failed";
-    state.summary = parsed.summary ?? {
-      doctor: null,
-      hospital: state.clinicName,
-      date: null,
-      time: null,
-      consultationType: null,
-      referenceNumber: null,
-      status: "failed",
-      reason: "The call ended without a clear outcome.",
-    };
+    if (unconfirmedSuccess) {
+      // Already asked once (idRetryUsed was set on a prior turn) and still no ID.
+      state.status = "failed";
+      state.summary = {
+        doctor: parsed.summary?.doctor ?? null,
+        hospital: parsed.summary?.hospital ?? state.clinicName,
+        date: parsed.summary?.date ?? null,
+        time: parsed.summary?.time ?? null,
+        consultationType: parsed.summary?.consultationType ?? null,
+        appointmentId: null,
+        status: "failed",
+        reason: "The clinic couldn't give an appointment ID to confirm the booking, so it wasn't counted as confirmed.",
+      };
+    } else {
+      state.status = parsed.summary?.status === "success" ? "success" : "failed";
+      state.summary = parsed.summary ?? {
+        doctor: null,
+        hospital: state.clinicName,
+        date: null,
+        time: null,
+        consultationType: null,
+        appointmentId: null,
+        status: "failed",
+        reason: "The call ended without a clear outcome.",
+      };
+    }
   }
 
   return { say: parsed.say, done: parsed.done };

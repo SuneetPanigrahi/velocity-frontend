@@ -163,10 +163,10 @@ export default function Home() {
         prev.map((m) => (m.id === streamingId ? (result.done ? { ...makeVerdictMessage(result), id: streamingId } : { ...m, text: fullReply }) : m))
       )
     } catch (error) {
-      console.error("[triage] request failed", error)
+      console.error("[cura] request failed", error)
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === streamingId ? { ...m, text: "Sorry, something went wrong reaching the triage model. Please try again." } : m
+          m.id === streamingId ? { ...m, text: "Sorry, something went wrong reaching the cura model. Please try again." } : m
         )
       )
     } finally {

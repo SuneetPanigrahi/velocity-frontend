@@ -12,6 +12,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
 import { stripMarkdown } from "@/lib/text"
 import { saveAppointment } from "@/lib/appointment-storage"
+import { AppointmentProofCard } from "@/components/cura/appointment-proof-card"
 import type { BookingSummary, TranscriptTurn } from "@/lib/appointment-call"
 import type { Doctor } from "@/lib/cura"
 import type { TriageResult, Urgency } from "@/lib/cura"
@@ -29,11 +30,15 @@ type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
   doctor: Doctor
+  // Which onboarded call-bot hospital this doctor result matched to (see
+  // findCallBotHospital) — required so /api/appointment-call/start can re-validate that this
+  // hospital is actually allowed to be called, not just whatever the client claims.
+  hospitalId: string
   specialist: string
   result: TriageResult
 }
 
-function CallBookingDialog({ open, onOpenChange, doctor, specialist, result }: Props) {
+function CallBookingDialog({ open, onOpenChange, doctor, hospitalId, specialist, result }: Props) {
   const [stage, setStage] = useState<Stage>("form")
   const [patientName, setPatientName] = useState("")
   const [preferredDate, setPreferredDate] = useState("")
@@ -43,6 +48,7 @@ function CallBookingDialog({ open, onOpenChange, doctor, specialist, result }: P
   const [summary, setSummary] = useState<BookingSummary | null>(null)
   const [startError, setStartError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
+  const [confirmedAt, setConfirmedAt] = useState<string | null>(null)
   const transcriptEndRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -56,14 +62,17 @@ function CallBookingDialog({ open, onOpenChange, doctor, specialist, result }: P
         if (data.status !== "in_progress") {
           setSummary(data.summary)
           setStage("done")
-          if (data.status === "success" && data.summary) saveAppointment(specialist, data.summary, data.transcript)
+          if (data.status === "success" && data.summary) {
+            const appointment = saveAppointment(specialist, patientName, data.summary, data.transcript)
+            setConfirmedAt(appointment.savedAt)
+          }
         }
       } catch {
         // Transient network hiccup — the next tick tries again, no need to surface this.
       }
     }, 2000)
     return () => clearInterval(interval)
-  }, [stage, callId])
+  }, [stage, callId, specialist, patientName])
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
@@ -86,6 +95,7 @@ function CallBookingDialog({ open, onOpenChange, doctor, specialist, result }: P
           preferredTime,
           clinicName: doctor.name,
           clinicPhoneNumber: doctor.phoneNumber,
+          hospitalId,
         }),
       })
       const data = await res.json()
@@ -146,6 +156,10 @@ function CallBookingDialog({ open, onOpenChange, doctor, specialist, result }: P
             )}
 
             {stage === "done" && summary && <BookingSummaryCard summary={summary} />}
+
+            {stage === "done" && summary?.status === "success" && confirmedAt && (
+              <AppointmentProofCard patientName={patientName} specialist={specialist} summary={summary} confirmedAt={confirmedAt} />
+            )}
 
             {transcript.length > 0 && (
               <div className="flex max-h-56 flex-col gap-2 overflow-y-auto rounded-lg border border-border bg-muted/30 p-3">
@@ -226,10 +240,10 @@ function BookingSummaryCard({ summary }: { summary: BookingSummary }) {
             <dd>{summary.consultationType}</dd>
           </>
         )}
-        {summary.referenceNumber && (
+        {summary.appointmentId && (
           <>
-            <dt className="text-muted-foreground">Reference</dt>
-            <dd>{summary.referenceNumber}</dd>
+            <dt className="text-muted-foreground">Appointment ID</dt>
+            <dd className="font-mono">{summary.appointmentId}</dd>
           </>
         )}
       </dl>

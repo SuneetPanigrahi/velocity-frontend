@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
 import { getAppointmentsSnapshot, removeAppointment, subscribeAppointments, type StoredAppointment } from "@/lib/appointment-storage"
+import { AppointmentProofCard } from "@/components/cura/appointment-proof-card"
 
 // Must be a stable reference — useSyncExternalStore compares getServerSnapshot's return value
 // with Object.is across calls, and a fresh `[]` literal every render fails that check.
@@ -81,10 +82,10 @@ function UpcomingAppointmentCard() {
                       </dd>
                     </>
                   )}
-                  {appointment.summary.referenceNumber && (
+                  {appointment.summary.appointmentId && (
                     <>
-                      <dt className="text-muted-foreground">Reference</dt>
-                      <dd>{appointment.summary.referenceNumber}</dd>
+                      <dt className="text-muted-foreground">Appointment ID</dt>
+                      <dd className="font-mono">{appointment.summary.appointmentId}</dd>
                     </>
                   )}
                 </dl>
@@ -99,6 +100,17 @@ function UpcomingAppointmentCard() {
                   <XIcon className="size-3.5" />
                 </Button>
               </div>
+
+              {appointment.summary.status === "success" && appointment.summary.appointmentId && (
+                <div className="mt-2">
+                  <AppointmentProofCard
+                    patientName={appointment.patientName ?? appointment.specialist}
+                    specialist={appointment.specialist}
+                    summary={appointment.summary}
+                    confirmedAt={appointment.savedAt}
+                  />
+                </div>
+              )}
 
               {transcript.length > 0 && (
                 <>

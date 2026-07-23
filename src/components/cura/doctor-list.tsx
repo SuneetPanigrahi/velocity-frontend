@@ -1,12 +1,14 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { CalendarPlusIcon, ExternalLinkIcon, HospitalIcon, NavigationIcon, PhoneCallIcon, PhoneIcon, StarIcon } from "lucide-react"
+import { CalendarPlusIcon, ExternalLinkIcon, HospitalIcon, NavigationIcon, PhoneCallIcon, PhoneIcon, SparklesIcon, StarIcon } from "lucide-react"
 
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
 import { practoSearchUrl } from "@/lib/practo"
+import { findCallBotHospital } from "@/lib/call-bot-hospitals"
 import { CallBookingDialog } from "@/components/cura/call-booking-dialog"
 import type { Doctor, TriageResult } from "@/lib/cura"
 
@@ -93,6 +95,7 @@ function DoctorList({
   const [doctors, setDoctors] = useState<Doctor[]>([])
   const [errorMessage, setErrorMessage] = useState("")
   const [callDoctor, setCallDoctor] = useState<Doctor | null>(null)
+  const callDoctorHospital = callDoctor ? findCallBotHospital(callDoctor) : null
   // Opportunistic only — resolved from the same geolocation permission used for the nearby-
   // doctor search (or from BookOnPractoButton's own lookup), purely to pre-fill Practo's
   // city and avoid asking for location twice. Booking works fine without it.
@@ -229,14 +232,24 @@ function DoctorList({
     <div>
       <p className="mb-2 text-sm font-semibold">Nearby {specialist.toLowerCase()}s</p>
       <ul className="space-y-2">
-        {doctors.map((doctor) => (
+        {doctors.map((doctor) => {
+          const callBotHospital = findCallBotHospital(doctor)
+          return (
           <li
             key={doctor.placeId}
             className="rounded-lg border border-border bg-card p-3 transition-colors hover:border-primary/40"
           >
             <div className="flex items-start justify-between gap-2">
               <div>
-                <p className="text-sm font-semibold">{doctor.name}</p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="text-sm font-semibold">{doctor.name}</p>
+                  {callBotHospital && (
+                    <Badge variant="outline" className="gap-1 border-primary/30 text-primary">
+                      <SparklesIcon className="size-3" />
+                      AI booking available
+                    </Badge>
+                  )}
+                </div>
                 <p className="text-xs text-muted-foreground">{doctor.address}</p>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
                   {doctor.distanceKm !== null && (
@@ -289,7 +302,7 @@ function DoctorList({
                 </a>
               </div>
             </div>
-            {bookable && triageResult && doctor.phoneNumber && (
+            {bookable && triageResult && callBotHospital && (
               <Button
                 type="button"
                 size="sm"
@@ -302,20 +315,22 @@ function DoctorList({
               </Button>
             )}
           </li>
-        ))}
+          )
+        })}
       </ul>
       {bookable && (
         <div className="mt-2">
           <BookOnPractoButton specialist={specialist} cachedCity={practoCity} onCityResolved={setPractoCity} />
         </div>
       )}
-      {callDoctor && triageResult && (
+      {callDoctor && triageResult && callDoctorHospital && (
         <CallBookingDialog
           open={callDoctor !== null}
           onOpenChange={(next) => {
             if (!next) setCallDoctor(null)
           }}
           doctor={callDoctor}
+          hospitalId={callDoctorHospital.id}
           specialist={specialist}
           result={triageResult}
         />

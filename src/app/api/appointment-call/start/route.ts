@@ -3,6 +3,7 @@ import twilio from "twilio";
 import { z } from "zod";
 
 import { attachCallSid, createCallState } from "@/lib/appointment-call";
+import { getCallBotHospitalById } from "@/lib/call-bot-hospitals";
 
 const requestSchema = z.object({
   patientName: z.string().min(1),
@@ -13,7 +14,13 @@ const requestSchema = z.object({
   preferredDate: z.string(),
   preferredTime: z.string(),
   clinicName: z.string().min(1),
-  clinicPhoneNumber: z.string().min(1),
+  // Places doesn't always have a number on file for a listing — the AI can still call so long
+  // as our own onboarded-hospital DB has one (see hospitalId fallback below).
+  clinicPhoneNumber: z.string().nullable(),
+  // Which of our onboarded call-bot hospitals this is — the UI only offers the "call to book"
+  // button for matches (see findCallBotHospital), but that's a client-side gate. Re-validated
+  // here so a request can't be crafted to call an arbitrary number through our Twilio account.
+  hospitalId: z.string().min(1),
 });
 
 export async function POST(request: Request) {
@@ -35,18 +42,27 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: `Calling isn't configured yet — missing: ${missing.join(", ")}.` }, { status: 503 });
   }
 
-  const { clinicPhoneNumber, ...agentInput } = body.data;
+  const hospital = getCallBotHospitalById(body.data.hospitalId);
+  if (!hospital) {
+    console.error(`[appointment-call/start] unknown or non-onboarded hospitalId=${body.data.hospitalId}`);
+    return NextResponse.json({ error: "This hospital isn't enabled for AI call booking." }, { status: 403 });
+  }
+
+  const { patientName, symptoms, diagnosis, severity, specialist, preferredDate, preferredTime, clinicName, clinicPhoneNumber } = body.data;
   const callId = crypto.randomUUID();
-  createCallState(callId, agentInput);
+  createCallState(callId, { patientName, symptoms, diagnosis, severity, specialist, preferredDate, preferredTime, clinicName });
 
   // Demo safety valve: with this set, every call rings the same number regardless of which
   // doctor was clicked — so a demo never actually dials a real clinic. The agent still talks
   // as if it's calling the real clinic (agentInput.clinicName is untouched); only where the
   // phone actually rings is redirected.
   const demoOverrideNumber = process.env.DEMO_CALL_OVERRIDE_NUMBER;
-  const to = demoOverrideNumber || clinicPhoneNumber;
+  // Prefer the live Places number when we have one, otherwise fall back to the number on file
+  // in our own onboarded-hospital DB (see hospital above) — a listing missing a phone number
+  // shouldn't block calling a hospital we already know how to reach.
+  const to = demoOverrideNumber || clinicPhoneNumber || hospital.phoneNumber;
   if (demoOverrideNumber) {
-    console.log(`[appointment-call/start] DEMO_CALL_OVERRIDE_NUMBER set — dialing ${demoOverrideNumber} instead of ${clinicPhoneNumber}`);
+    console.log(`[appointment-call/start] DEMO_CALL_OVERRIDE_NUMBER set — dialing ${demoOverrideNumber} instead of ${to}`);
   }
 
   try {

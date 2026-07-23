@@ -9,6 +9,9 @@ import type { BookingSummary, TranscriptTurn } from "@/lib/appointment-call"
 export type StoredAppointment = {
   id: string
   specialist: string
+  // Needed on the appointment-proof QR/verify page so it reads as "whose appointment this is",
+  // not just a bare hospital + time.
+  patientName: string
   summary: BookingSummary
   // The call's transcript, kept alongside the summary so "show chat" in the reminder card can
   // reference exactly what was said — the server-side CallState this came from is in-memory
@@ -67,10 +70,16 @@ export function getAppointmentsSnapshot(): StoredAppointment[] {
   return readAll()
 }
 
-export function saveAppointment(specialist: string, summary: BookingSummary, transcript: TranscriptTurn[]): StoredAppointment {
+export function saveAppointment(
+  specialist: string,
+  patientName: string,
+  summary: BookingSummary,
+  transcript: TranscriptTurn[]
+): StoredAppointment {
   const appointment: StoredAppointment = {
     id: crypto.randomUUID(),
     specialist,
+    patientName,
     summary,
     transcript,
     savedAt: new Date().toISOString(),
