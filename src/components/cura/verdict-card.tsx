@@ -4,10 +4,12 @@ import { HospitalIcon, RotateCcwIcon, ShareIcon, TriangleAlertIcon } from "lucid
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { AiCouncilCard } from "@/components/cura/ai-council-card"
 import { DoctorList } from "@/components/cura/doctor-list"
 import { cn } from "@/lib/utils"
 import { stripMarkdown } from "@/lib/text"
 import type { TriageResult, Urgency } from "@/lib/cura"
+import type { CouncilResult } from "@/lib/multi-llm-turn"
 
 const urgencyStyles: Record<
   Urgency,
@@ -47,9 +49,12 @@ type Props = {
   result: TriageResult
   onRestart: () => void
   onShare?: () => void
+  // undefined only for the canned emergency-regex verdict, which never calls the 3-way turn
+  // vote — every other verdict already has its council result by the time it's rendered.
+  council?: CouncilResult
 }
 
-function VerdictCard({ result, onRestart, onShare }: Props) {
+function VerdictCard({ result, onRestart, onShare, council }: Props) {
   const urgency = urgencyStyles[result.urgency]
   const isEmergency = result.urgency === "emergency"
 
@@ -102,6 +107,10 @@ function VerdictCard({ result, onRestart, onShare }: Props) {
             {stripMarkdown(result.nextAction)}
           </p>
         </div>
+
+        {/* Absent entirely (not just empty) for the canned emergency-regex verdict, which
+            never calls the 3-way turn vote — this section just doesn't exist for it. */}
+        {council && <AiCouncilCard council={council} />}
 
         <div className="mt-4">
           <DoctorList

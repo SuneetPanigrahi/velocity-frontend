@@ -25,8 +25,24 @@ import { UpcomingAppointmentCard } from "@/components/cura/upcoming-appointment-
 import { VerdictCard } from "@/components/cura/verdict-card"
 import { VoiceInputButton } from "@/components/cura/voice-input-button"
 import { disclaimer, examplePrompts, getEmergencyResult, VERDICT_MARKER, type ChatTurn, type TriageResult } from "@/lib/cura"
+import type { CouncilResult, TurnVote } from "@/lib/multi-llm-turn"
 import { stripMarkdown } from "@/lib/text"
 import { cn } from "@/lib/utils"
+
+// Every provider's full answer for a turn, printed to the browser DevTools console (never the
+// visible chat UI) so the "3 AIs independently answered this" story is inspectable without
+// cluttering the page — open the console and every question/verdict shows all three replies.
+function logVotesToBrowserConsole(votes: TurnVote[]) {
+  console.groupCollapsed(`[cura] ${votes.length} models answered this turn`)
+  for (const vote of votes) {
+    if (vote.ok) {
+      console.log(`%c${vote.label}`, "font-weight: bold; color: #2563eb;", vote.result)
+    } else {
+      console.log(`%c${vote.label} — failed`, "font-weight: bold; color: #ef4444;", vote.error)
+    }
+  }
+  console.groupEnd()
+}
 
 const howItWorks = [
   { title: "Describe what's going on", detail: "Type, speak, or tap a body area to start." },
@@ -37,7 +53,9 @@ const howItWorks = [
 // A verdict is stored in `messages` as a plain assistant turn (prefixed with VERDICT_MARKER)
 // so it's part of the history sent back to the LLM — this lets the user keep chatting after
 // a verdict (e.g. "actually the pain is worse than I said") instead of being locked out.
-type ChatMessage = { id: number; role: "user" | "assistant"; text: string; verdict?: TriageResult }
+// `council` is undefined only for the canned emergency-regex verdict, which never calls the
+// 3-way turn vote — every other verdict resolves `council` in the same response as the result.
+type ChatMessage = { id: number; role: "user" | "assistant"; text: string; verdict?: TriageResult; council?: CouncilResult }
 
 const greeting = "Hi, I'm your care guide. What symptoms are you experiencing, and when did they begin?"
 
@@ -50,12 +68,30 @@ const makeVerdictMessage = (result: TriageResult): ChatMessage => ({
   verdict: result,
 })
 
-function TypingDots() {
+// Purely decorative — the actual per-model progress is real and visible in the browser
+// console (see logVotesToBrowserConsole); this just keeps the ~4-12s wait for all three
+// providers from reading as a frozen UI while nothing rotates into view yet. Icons are
+// Icons8 "ios-filled" glyphs (solid black, self-hosted under public/icons/thinking/ rather
+// than hotlinked) — `dark:invert` flips them to white so they still read on a dark background.
+const THINKING_STATUSES = [
+  { label: "Consulting Groq…", icon: "/icons/thinking/groq.png" },
+  { label: "Cross-checking with Gemini…", icon: "/icons/thinking/gemini.png" },
+  { label: "Verifying with DeepSeek V3…", icon: "/icons/thinking/deepseek.png" },
+  { label: "Comparing answers…", icon: "/icons/thinking/compare.png" },
+]
+
+function TypingDots({ statusIndex }: { statusIndex: number }) {
+  const { label, icon } = THINKING_STATUSES[statusIndex % THINKING_STATUSES.length]
   return (
-    <div className="flex items-center gap-1 px-1 py-1">
-      <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground [animation-delay:-0.3s]" />
-      <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground [animation-delay:-0.15s]" />
-      <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground" />
+    <div className="flex items-center gap-2 px-1 py-1">
+      {/* eslint-disable-next-line @next/next/no-img-element -- tiny static decorative icon, not worth next/image's overhead */}
+      <img src={icon} alt="" className="size-3.5 shrink-0 dark:invert" />
+      <span className="text-xs text-muted-foreground">{label}</span>
+      <div className="flex items-center gap-1">
+        <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground [animation-delay:-0.3s]" />
+        <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground [animation-delay:-0.15s]" />
+        <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground" />
+      </div>
     </div>
   )
 }
@@ -64,6 +100,7 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([makeMessage("assistant", greeting)])
   const [input, setInput] = useState("")
   const [thinking, setThinking] = useState(false)
+  const [thinkingStatusIndex, setThinkingStatusIndex] = useState(0)
   const [bodyMapOpen, setBodyMapOpen] = useState(false)
   const [report, setReport] = useState<{ result: TriageResult; symptoms: string[] } | null>(null)
 
@@ -72,6 +109,15 @@ export default function Home() {
   const lastVerdictRef = useRef<HTMLDivElement>(null)
 
   const lastMessage = messages[messages.length - 1]
+
+  // The index itself resets to 0 wherever a turn actually starts (askTriageApi), alongside
+  // setThinking(true) — this effect only owns the recurring subscription while thinking is
+  // true, not the reset, so nothing sets state synchronously in the effect body itself.
+  useEffect(() => {
+    if (!thinking) return
+    const interval = setInterval(() => setThinkingStatusIndex((i) => i + 1), 1400)
+    return () => clearInterval(interval)
+  }, [thinking])
 
   // Builds the printable report for one verdict: that verdict plus everything the user said
   // before it (their own words are what a doctor actually wants to see), then opens the
@@ -104,69 +150,42 @@ export default function Home() {
     if (!thinking) inputRef.current?.focus()
   }, [thinking])
 
-  // Streams the model's plain-text reply token-by-token into a live message bubble (call 1,
-  // /api/cura-stream), then once the full reply is in, sends it to /api/cura-structure
-  // (call 2) to classify it into the structured TriageResult — replacing the streamed bubble
-  // with a VerdictCard if it was a final verdict, or leaving it as a question otherwise.
+  // Groq, Gemini, and DeepSeek V3 each independently generate the ENTIRE next turn — question
+  // or verdict — in one shot; a majority vote (see /api/cura-turn) decides which one's exact
+  // wording gets shown. Unlike the old Groq-only streaming design, nothing appears until all
+  // three have responded and the vote resolves, so there's no live token-by-token typing here —
+  // just a "thinking" bubble until the chosen text (or verdict) arrives whole.
   async function askTriageApi(history: ChatMessage[]) {
     setThinking(true)
-    const streamingId = nextId++
-    setMessages((prev) => [...prev, { id: streamingId, role: "assistant", text: "" }])
+    setThinkingStatusIndex(0)
+    const pendingId = nextId++
+    setMessages((prev) => [...prev, { id: pendingId, role: "assistant", text: "" }])
 
     try {
       const conversation: ChatTurn[] = history.map(({ role, text }) => ({ role, text }))
-      const res = await fetch("/api/cura-stream", {
+      const res = await fetch("/api/cura-turn", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ conversation }),
       })
-      if (!res.ok || !res.body) throw new Error(`Stream request failed with ${res.status}`)
-
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ""
-      let fullReply = ""
-
-      while (true) {
-        const { value, done: streamDone } = await reader.read()
-        if (streamDone) break
-        buffer += decoder.decode(value, { stream: true })
-
-        const events = buffer.split("\n\n")
-        buffer = events.pop() ?? ""
-        for (const event of events) {
-          const line = event.trim()
-          if (!line.startsWith("data: ")) continue
-          const payload = JSON.parse(line.slice(6))
-          if (payload.error) throw new Error(payload.error)
-          if (payload.delta) {
-            fullReply += payload.delta
-            const snapshot = fullReply
-            setMessages((prev) => prev.map((m) => (m.id === streamingId ? { ...m, text: snapshot } : m)))
-          }
-        }
-      }
-
-      if (!fullReply.trim()) throw new Error("Empty streamed reply")
-
-      // Streaming is done, but the structured classification (call 2) still takes a beat —
-      // keep the "thinking" indicator on so the UI doesn't look idle in between.
-      const structureRes = await fetch("/api/cura-structure", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversation, reply: fullReply }),
-      })
-      if (!structureRes.ok) throw new Error(`Structure request failed with ${structureRes.status}`)
-      const result: TriageResult = await structureRes.json()
+      if (!res.ok) throw new Error(`Turn request failed with ${res.status}`)
+      const { result, council, votes }: { result: TriageResult; council: CouncilResult | null; votes: TurnVote[] } = await res.json()
+      logVotesToBrowserConsole(votes)
 
       setMessages((prev) =>
-        prev.map((m) => (m.id === streamingId ? (result.done ? { ...makeVerdictMessage(result), id: streamingId } : { ...m, text: fullReply }) : m))
+        prev.map((m) =>
+          m.id === pendingId
+            ? result.done
+              ? { ...makeVerdictMessage(result), id: pendingId, council: council ?? undefined }
+              : { ...m, text: result.headline }
+            : m
+        )
       )
     } catch (error) {
       console.error("[cura] request failed", error)
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === streamingId ? { ...m, text: "Sorry, something went wrong reaching the cura model. Please try again." } : m
+          m.id === pendingId ? { ...m, text: "Sorry, something went wrong reaching the cura model. Please try again." } : m
         )
       )
     } finally {
@@ -261,7 +280,7 @@ export default function Home() {
                 return (
                   <div key={`${message.id}-${message.verdict ? "verdict" : "text"}`} ref={message.verdict && isLast ? lastVerdictRef : undefined}>
                     {message.verdict ? (
-                      <VerdictCard result={message.verdict} onRestart={handleRestart} onShare={() => handleShare(message.id)} />
+                      <VerdictCard result={message.verdict} onRestart={handleRestart} onShare={() => handleShare(message.id)} council={message.council} />
                     ) : (
                       <div className={cn("flex items-start gap-2", message.role === "user" ? "justify-end" : "justify-start")}>
                         {message.role === "assistant" && (
@@ -280,7 +299,7 @@ export default function Home() {
                               {message.role === "assistant" ? stripMarkdown(message.text) : message.text}
                             </p>
                           ) : (
-                            <TypingDots />
+                            <TypingDots statusIndex={thinkingStatusIndex} />
                           )}
                         </div>
                       </div>
