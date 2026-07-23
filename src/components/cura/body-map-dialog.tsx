@@ -1,224 +1,161 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { CheckIcon } from "lucide-react"
+import { BodyMap, LABELS_EN } from "@broberg/bodymap/react"
+import type { BodymapPalette, PainReport } from "@broberg/bodymap"
 
+import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog"
-import { cn } from "@/lib/utils"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 
-// Each zone is a set of simple SVG shapes (capsules/circles) — clickable as one group.
-// Phrases deliberately read as starters the user completes ("…since yesterday"), and the
-// chest phrase avoids the literal words "chest pain" so a click alone doesn't trip the
-// regex emergency short-circuit before the user has added any context.
-type Shape =
-  | { kind: "circle"; cx: number; cy: number; r: number }
-  | { kind: "rect"; x: number; y: number; w: number; h: number; rx: number }
-  | { kind: "ellipse"; cx: number; cy: number; rx: number; ry: number }
+// Our own primary blue for the interactive states, and the same emerald→amber→red escalation
+// already used for urgency in VerdictCard for the intensity "heat" — so a marked region reads
+// on the same scale as the rest of the app instead of the library's default rainbow palette.
+const palette: BodymapPalette = {
+  body: "color-mix(in oklch, var(--foreground) 6%, transparent)",
+  hover: "color-mix(in oklch, var(--primary) 30%, transparent)",
+  selected: "var(--primary)",
+  heat: { low: "#10b981", mid: "#f59e0b", high: "#ef4444" },
+}
 
-type Zone = { id: string; label: string; phrase: string; shapes: Shape[] }
+// "One point per region — latest wins", and the library always appends the just-changed point
+// to the end of the report array (it filters the old entry out and pushes the new one on),
+// so the last element is always the region the user just marked — no timestamp comparison
+// needed to find it.
+function describeLatestPoint(report: PainReport): string | null {
+  const point = report[report.length - 1]
+  if (!point) return null
 
-// Coordinates are chosen so each zone overlaps the next by a couple of units (torso stack,
-// arm→hand, leg→knee→lowerleg→foot) — combined with the dilate-based outline filter below,
-// that reads as one continuous silhouette instead of separate touching pieces.
-const zones: Zone[] = [
-  { id: "head", label: "Head", phrase: "I have a headache", shapes: [{ kind: "circle", cx: 100, cy: 40, r: 26 }] },
-  // Eye/ear render after (so on top of) head — smaller zones layered over a bigger one need
-  // to come later in the array to win the hit-test in their overlap region.
-  {
-    id: "eye",
-    label: "Eye",
-    phrase: "I have eye pain or vision changes",
-    shapes: [
-      { kind: "circle", cx: 90, cy: 34, r: 3.5 },
-      { kind: "circle", cx: 110, cy: 34, r: 3.5 },
-    ],
-  },
-  {
-    id: "ear",
-    label: "Ear",
-    phrase: "I have ear pain",
-    shapes: [
-      { kind: "circle", cx: 72, cy: 42, r: 6 },
-      { kind: "circle", cx: 128, cy: 42, r: 6 },
-    ],
-  },
-  { id: "throat", label: "Throat / neck", phrase: "I have pain in my throat or neck", shapes: [{ kind: "rect", x: 88, y: 64, w: 24, h: 22, rx: 9 }] },
-  { id: "chest", label: "Chest", phrase: "I have discomfort in my chest", shapes: [{ kind: "rect", x: 64, y: 82, w: 72, h: 54, rx: 16 }] },
-  { id: "abdomen", label: "Stomach / abdomen", phrase: "I have stomach pain", shapes: [{ kind: "rect", x: 68, y: 132, w: 64, h: 48, rx: 14 }] },
-  { id: "hip", label: "Hip / pelvis", phrase: "I have pain in my hip or pelvic area", shapes: [{ kind: "rect", x: 66, y: 176, w: 68, h: 38, rx: 14 }] },
-  {
-    id: "arm",
-    label: "Arm / shoulder",
-    phrase: "I have pain in my arm",
-    shapes: [
-      { kind: "rect", x: 36, y: 88, w: 22, h: 110, rx: 11 },
-      { kind: "rect", x: 142, y: 88, w: 22, h: 110, rx: 11 },
-    ],
-  },
-  {
-    id: "hand",
-    label: "Hand / wrist",
-    phrase: "I have pain in my hand or wrist",
-    shapes: [
-      { kind: "circle", cx: 47, cy: 200, r: 13 },
-      { kind: "circle", cx: 153, cy: 200, r: 13 },
-    ],
-  },
-  {
-    id: "fingers",
-    label: "Fingers",
-    phrase: "I have pain in my fingers",
-    shapes: [
-      { kind: "rect", x: 38, y: 209, w: 18, h: 16, rx: 7 },
-      { kind: "rect", x: 144, y: 209, w: 18, h: 16, rx: 7 },
-    ],
-  },
-  {
-    id: "leg",
-    label: "Leg / thigh",
-    phrase: "I have pain in my leg",
-    shapes: [
-      { kind: "rect", x: 70, y: 210, w: 26, h: 100, rx: 13 },
-      { kind: "rect", x: 104, y: 210, w: 26, h: 100, rx: 13 },
-    ],
-  },
-  {
-    id: "knee",
-    label: "Knee",
-    phrase: "My knee hurts",
-    shapes: [
-      { kind: "circle", cx: 83, cy: 316, r: 13 },
-      { kind: "circle", cx: 117, cy: 316, r: 13 },
-    ],
-  },
-  {
-    id: "lowerleg",
-    label: "Lower leg / shin",
-    phrase: "I have pain in my lower leg",
-    shapes: [
-      { kind: "rect", x: 72, y: 326, w: 22, h: 68, rx: 11 },
-      { kind: "rect", x: 106, y: 326, w: 22, h: 68, rx: 11 },
-    ],
-  },
-  {
-    id: "foot",
-    label: "Foot / ankle",
-    phrase: "I have pain in my foot or ankle",
-    shapes: [
-      { kind: "ellipse", cx: 81, cy: 402, rx: 17, ry: 10 },
-      { kind: "ellipse", cx: 119, cy: 402, rx: 17, ry: 10 },
-    ],
-  },
-]
+  const label = LABELS_EN.regions[point.region] ?? point.region
+  const [part, side] = label.split(", ")
+  const location = side ? `${side} ${part.toLowerCase()}` : part.toLowerCase()
+  const quality = point.type ? `${LABELS_EN.qualities[point.type]} ` : ""
 
-function renderShape(shape: Shape, index: number) {
-  if (shape.kind === "circle") return <circle key={index} className="zone-shape" cx={shape.cx} cy={shape.cy} r={shape.r} />
-  if (shape.kind === "ellipse") return <ellipse key={index} className="zone-shape" cx={shape.cx} cy={shape.cy} rx={shape.rx} ry={shape.ry} />
-  return <rect key={index} className="zone-shape" x={shape.x} y={shape.y} width={shape.w} height={shape.h} rx={shape.rx} />
+  // Deliberately never produces the literal words "chest pain" (this always reads
+  // "pain in my chest…") so marking the chest alone doesn't trip the regex emergency
+  // short-circuit before the user has added any context.
+  return `I have ${quality}pain in my ${location}, intensity ${point.intensity}/10`
 }
 
 type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  // Receives the starter phrase for the clicked region; the caller fills the input with it
+  // Receives the description text for the chat input; the caller fills the input with it
   // (never auto-sends — same review-before-send rule as voice input).
   onSelect: (phrase: string) => void
 }
 
 function BodyMapDialog({ open, onOpenChange, onSelect }: Props) {
-  const [hovered, setHovered] = useState<Zone | null>(null)
+  // Mirrors <BodyMapPicker>'s own `phraseText` state so the CLOSE handler (triggered by Radix
+  // directly — the dialog's X button, Escape, and backdrop click all bypass the picker
+  // entirely) can still read the latest text without lifting it into state that would need an
+  // effect-driven reset of its own. A ref update from an event handler needs no such reset
+  // machinery; it's just re-zeroed here whenever the dialog opens.
+  const phraseRef = useRef("")
 
-  function choose(zone: Zone) {
-    onSelect(zone.phrase)
-    setHovered(null)
-    onOpenChange(false)
+  useEffect(() => {
+    if (open) phraseRef.current = ""
+  }, [open])
+
+  function handleOpenChange(next: boolean) {
+    if (!next) {
+      const phrase = phraseRef.current.trim()
+      if (phrase) onSelect(phrase)
+    }
+    onOpenChange(next)
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       {/* Radix focus-traps into the dialog on open by auto-focusing the first focusable
-          descendant — which would otherwise be the Head zone (first in `zones`), permanently
-          showing it as :focus-visible even though the user never touched it. Every zone is
-          keyboard-tabbable on its own once the dialog is open, so there's no accessibility
-          loss in not pre-focusing one of them specifically. */}
-      <DialogContent className="sm:max-w-xs" onOpenAutoFocus={(event) => event.preventDefault()}>
+          descendant — pre-highlighting a control before the user has actually interacted
+          with it. The body map has plenty of its own focusable regions, so there's no
+          accessibility loss in not pre-focusing one of them specifically. */}
+      <DialogContent
+        className="flex max-h-[85vh] flex-col overflow-y-auto sm:max-w-2xl"
+        onOpenAutoFocus={(event) => event.preventDefault()}
+      >
         <DialogTitle>Where does it hurt?</DialogTitle>
-        <DialogDescription>Tap a body area to start describing your symptom.</DialogDescription>
+        <DialogDescription>Tap a body area, then pick an intensity — edit the description below before adding it to your message.</DialogDescription>
 
+        {/* The library injects its own stylesheet with a hardcoded light-mode palette (white
+            panel/buttons, dark-slate text) — fine on our light theme, but it'd sit as a bright
+            island inside a dark popover otherwise. Retint just the chrome (not `--bmap-ink`
+            itself, which `.bmap__chip--on` also reuses as a background — flipping it light
+            would make that pill unreadable) to follow our theme in dark mode. */}
         <style>{`
-          .body-map-svg g { cursor: pointer; outline: none; }
-          .body-map-svg .zone-shape {
-            fill: color-mix(in oklch, var(--foreground) 6%, transparent);
-            transition: fill 160ms ease, filter 160ms ease;
-          }
-          /* data-active (set from React state, see "hovered") rather than a pure CSS :hover
-             selector — with every zone living inside one outer g[filter] (for the silhouette
-             outline below), browsers can match :hover inconsistently within that filtered
-             subtree, which was lighting up the whole figure instead of just the hovered zone.
-             React's onMouseEnter/onMouseLeave don't have that problem, so drive the highlight
-             from the same state that already drives the label underneath. */
-          .body-map-svg g[data-active="true"] > .zone-shape,
-          .body-map-svg g:focus-visible > .zone-shape {
-            fill: color-mix(in oklch, var(--primary) 45%, transparent);
-            filter: drop-shadow(0 0 6px color-mix(in oklch, var(--primary) 45%, transparent));
-          }
-          /* Styles the outline the filter below draws around the *combined* silhouette —
-             kept separate from .zone-shape so touching/overlapping parts never show seams;
-             only the outer edge of the whole figure gets a visible line. */
-          .body-map-svg feFlood {
-            flood-color: var(--foreground);
-            flood-opacity: 0.35;
-          }
+          .dark .bmap { --bmap-line: var(--border); --bmap-panel: var(--popover); --bmap-muted: var(--muted-foreground); }
+          .dark .bmap__vbtn { color: var(--muted-foreground); }
+          .dark .bmap__vbtn:hover { color: var(--popover-foreground); }
+          .dark .bmap__viewtoggle,
+          .dark .bmap__vbtn--on,
+          .dark .bmap__zoom button,
+          .dark .bmap__i,
+          .dark .bmap__chip,
+          .dark .bmap__rm,
+          .dark .bmap__code { background: var(--muted); color: var(--popover-foreground); }
+          .dark .bmap__chip--on { background: var(--bmap-accent); border-color: var(--bmap-accent); color: #fff; }
+          .dark .bmap__rm { color: #ef4444; }
+          .dark .bmap__rm:hover { background: color-mix(in oklch, #ef4444 20%, transparent); }
         `}</style>
 
-        <div className="flex justify-center">
-          <svg viewBox="0 0 200 440" className="body-map-svg h-auto w-full max-w-55">
-            <defs>
-              {/* Dilates the union of every zone's alpha channel and flood-fills just that
-                  fringe, so the result is one outline around the whole silhouette rather than
-                  a border around each individual shape (which would show seams where shapes
-                  overlap/touch). */}
-              <filter id="body-map-outline" x="-15%" y="-15%" width="130%" height="130%">
-                <feMorphology operator="dilate" radius="1.75" in="SourceAlpha" result="dilated" />
-                <feFlood result="floodColor" />
-                <feComposite in="floodColor" in2="dilated" operator="in" result="outline" />
-                <feMerge>
-                  <feMergeNode in="outline" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-            </defs>
-            <g filter="url(#body-map-outline)">
-              {zones.map((zone) => (
-                <g
-                  key={zone.id}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={zone.label}
-                  data-active={hovered?.id === zone.id ? "true" : undefined}
-                  onClick={() => choose(zone)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") choose(zone)
-                  }}
-                  onMouseEnter={() => setHovered(zone)}
-                  onMouseLeave={() => setHovered((current) => (current?.id === zone.id ? null : current))}
-                >
-                  {zone.shapes.map((shape, index) => renderShape(shape, index))}
-                </g>
-              ))}
-            </g>
-          </svg>
-        </div>
-
-        <p
-          className={cn(
-            "min-h-5.5 text-center text-sm font-medium text-muted-foreground",
-            hovered && "text-primary"
-          )}
-        >
-          {hovered ? hovered.label : "Hover or tap a highlighted area"}
-        </p>
+        {/* key={open ...} remounts on every reopen (Radix unmounts DialogContent on close by
+            default) — that resets both the library's own selection state and this component's
+            phraseText, so there's nothing stale to clear by hand between uses. */}
+        <BodyMapPicker
+          key={open ? "open" : "closed"}
+          onPhraseChange={(text) => {
+            phraseRef.current = text
+          }}
+          onDone={() => handleOpenChange(false)}
+        />
       </DialogContent>
     </Dialog>
+  )
+}
+
+function BodyMapPicker({ onPhraseChange, onDone }: { onPhraseChange: (text: string) => void; onDone: () => void }) {
+  const [phraseText, setPhraseText] = useState("")
+
+  function updatePhrase(text: string) {
+    setPhraseText(text)
+    onPhraseChange(text)
+  }
+
+  function handleBodyMapChange(report: PainReport) {
+    const generated = describeLatestPoint(report)
+    if (generated) updatePhrase(generated)
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      {/* No wrapper div here on purpose — an earlier version added `overflow-x-auto` as a
+          horizontal-scroll safety net, but setting only overflow-x (not overflow-y) makes the
+          browser implicitly compute overflow-y as "auto" too (per the CSS Overflow spec's
+          "auto" pairing rule), which turned it into an invisible ~460px-tall scroll trap that
+          silently clipped the intensity/quality panel below it. The library already handles
+          narrow widths on its own (it switches to a stacked layout under ~560px), and the
+          max-h-[85vh] + overflow-y-auto on DialogContent above is what stops that stacked
+          layout from running off the bottom of small screens — no extra container needed. */}
+      <BodyMap defaultValue={[]} onChange={handleBodyMapChange} palette={palette} locale="en" />
+
+      <div className="grid gap-1.5">
+        <Label htmlFor="body-map-phrase">Your symptom description</Label>
+        <Input
+          id="body-map-phrase"
+          value={phraseText}
+          onChange={(event) => updatePhrase(event.target.value)}
+          placeholder="Tap a body area above, or type here directly…"
+        />
+      </div>
+
+      <Button type="button" onClick={onDone} disabled={!phraseText.trim()} className="gap-1.5 self-end">
+        <CheckIcon className="size-4" />
+        Add to message
+      </Button>
+    </div>
   )
 }
 

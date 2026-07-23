@@ -1,13 +1,16 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { CalendarPlusIcon, ExternalLinkIcon, HospitalIcon, NavigationIcon, StarIcon } from "lucide-react"
+import { CalendarPlusIcon, ExternalLinkIcon, HospitalIcon, NavigationIcon, PhoneCallIcon, PhoneIcon, SparklesIcon, StarIcon } from "lucide-react"
 
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
 import { practoSearchUrl } from "@/lib/practo"
-import type { Doctor } from "@/lib/cura"
+import { findCallBotHospital } from "@/lib/call-bot-hospitals"
+import { CallBookingDialog } from "@/components/cura/call-booking-dialog"
+import type { Doctor, TriageResult } from "@/lib/cura"
 
 type Status = "idle" | "locating" | "loading" | "error" | "done"
 
@@ -76,10 +79,23 @@ function BookOnPractoButton({
 
 // Caller must render this with `key={specialist}` — that's what resets state when the
 // specialist changes, instead of an internal effect.
-function DoctorList({ specialist, bookable = true }: { specialist: string; bookable?: boolean }) {
+function DoctorList({
+  specialist,
+  bookable = true,
+  triageResult,
+}: {
+  specialist: string
+  bookable?: boolean
+  // Only needed for the "have AI call" flow (it fills in the agent's system prompt) — the
+  // per-doctor call button stays hidden without it rather than opening a dialog it can't
+  // actually submit.
+  triageResult?: TriageResult
+}) {
   const [status, setStatus] = useState<Status>("idle")
   const [doctors, setDoctors] = useState<Doctor[]>([])
   const [errorMessage, setErrorMessage] = useState("")
+  const [callDoctor, setCallDoctor] = useState<Doctor | null>(null)
+  const callDoctorHospital = callDoctor ? findCallBotHospital(callDoctor) : null
   // Opportunistic only — resolved from the same geolocation permission used for the nearby-
   // doctor search (or from BookOnPractoButton's own lookup), purely to pre-fill Practo's
   // city and avoid asking for location twice. Booking works fine without it.
@@ -216,14 +232,24 @@ function DoctorList({ specialist, bookable = true }: { specialist: string; booka
     <div>
       <p className="mb-2 text-sm font-semibold">Nearby {specialist.toLowerCase()}s</p>
       <ul className="space-y-2">
-        {doctors.map((doctor) => (
+        {doctors.map((doctor) => {
+          const callBotHospital = findCallBotHospital(doctor)
+          return (
           <li
             key={doctor.placeId}
             className="rounded-lg border border-border bg-card p-3 transition-colors hover:border-primary/40"
           >
             <div className="flex items-start justify-between gap-2">
               <div>
-                <p className="text-sm font-semibold">{doctor.name}</p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="text-sm font-semibold">{doctor.name}</p>
+                  {callBotHospital && (
+                    <Badge variant="outline" className="gap-1 border-primary/30 text-primary">
+                      <SparklesIcon className="size-3" />
+                      AI booking available
+                    </Badge>
+                  )}
+                </div>
                 <p className="text-xs text-muted-foreground">{doctor.address}</p>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
                   {doctor.distanceKm !== null && (
@@ -255,23 +281,59 @@ function DoctorList({ specialist, bookable = true }: { specialist: string; booka
                   )}
                 </div>
               </div>
-              <a
-                href={doctor.mapsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={`Open ${doctor.name} in Maps`}
-                className="shrink-0 text-muted-foreground hover:text-foreground"
-              >
-                <ExternalLinkIcon className="size-4" />
-              </a>
+              <div className="flex shrink-0 items-center gap-3">
+                {doctor.phoneNumber && (
+                  <a
+                    href={`tel:${doctor.phoneNumber.replace(/[^\d+]/g, "")}`}
+                    aria-label={`Call ${doctor.name} at ${doctor.phoneNumber}`}
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    <PhoneIcon className="size-4" />
+                  </a>
+                )}
+                <a
+                  href={doctor.mapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`Open ${doctor.name} in Maps`}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <ExternalLinkIcon className="size-4" />
+                </a>
+              </div>
             </div>
+            {bookable && triageResult && callBotHospital && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="mt-2 gap-1.5"
+                onClick={() => setCallDoctor(doctor)}
+              >
+                <PhoneCallIcon className="size-3.5" />
+                Have AI call to book
+              </Button>
+            )}
           </li>
-        ))}
+          )
+        })}
       </ul>
       {bookable && (
         <div className="mt-2">
           <BookOnPractoButton specialist={specialist} cachedCity={practoCity} onCityResolved={setPractoCity} />
         </div>
+      )}
+      {callDoctor && triageResult && callDoctorHospital && (
+        <CallBookingDialog
+          open={callDoctor !== null}
+          onOpenChange={(next) => {
+            if (!next) setCallDoctor(null)
+          }}
+          doctor={callDoctor}
+          hospitalId={callDoctorHospital.id}
+          specialist={specialist}
+          result={triageResult}
+        />
       )}
     </div>
   )

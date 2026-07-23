@@ -1,0 +1,74 @@
+[
+  {
+    "id": "sai-sparsh-hospitals-begur",
+    "placeId": "ChIJ_w_uq9MVrjsR8p6xEMA7UX0",
+    "name": "SAI SPARSH HOSPITALS",
+    "phoneNumber": "+91 96060 82920",
+    "address": "408, Hosur Road, Hobli, Garvebhavipalya, Papannareddy Layout, Garebhavipalya, Begur, Bengaluru, Karnataka 560068, India",
+    "city": "Bengaluru",
+    "location": { "latitude": 12.8933755, "longitude": 77.6368796 }
+  },
+  {
+    "id": "lotus-multispeciality-hsr",
+    "placeId": "ChIJ29RsS4MUrjsRMjQsw71Qwo4",
+    "name": "Lotus Multi Speciality Hospital",
+    "phoneNumber": "+91 80505 98999",
+    "address": "2361, 24th Main Rd, 1st Sector, HSR Layout, Bengaluru, Karnataka 560102, India",
+    "city": "Bengaluru",
+    "location": { "latitude": 12.9144635, "longitude": 77.6491774 }
+  },
+  {
+    "id": "camry-hospitals-arekere",
+    "placeId": "ChIJY8MmJHwVrjsR4WbfT7u65Vo",
+    "name": "Camry Hospitals",
+    "phoneNumber": "+91 93553 04574",
+    "address": "9/10/11, Arakere Bannerghatta Rd, Shantiniketan Layout, Arekere, Bengaluru, Karnataka 560076, India",
+    "city": "Bengaluru",
+    "location": { "latitude": 12.8844194, "longitude": 77.6032178 }
+  },
+  {
+    "id": "amc-multispeciality-jayanagar",
+    "placeId": "ChIJNxhsCgAVrjsRFpxjPdujo1Y",
+    "name": "AMC Multispeciality Hospital",
+    "phoneNumber": "+91 91643 81888",
+    "address": "124, Kanakapura Main Rd, 7th Block, Jayanagar, Bengaluru, Karnataka 560070, India",
+    "city": "Bengaluru",
+    "location": { "latitude": 12.929705, "longitude": 77.5763955 }
+  },
+  {
+    "id": "kshema-multispecialty-jpnagar",
+    "placeId": "ChIJ23CyIngVrjsR1c4GGZq8GA0",
+    "name": "Kshema Multispecialty Hospital",
+    "phoneNumber": "+91 81059 01694",
+    "address": "52/1, 24th Main Rd, 5th Phase, J. P. Nagar, Bengaluru, Karnataka 560078, India",
+    "city": "Bengaluru",
+    "location": { "latitude": 12.9024747, "longitude": 77.5860525 }
+  },
+  {
+    "id": "sakra-ikoc-hsr",
+    "placeId": "ChIJBwWCJAMVrjsRc-lFJCd6p0o",
+    "name": "Sakra IKOC Multispeciality Hospital",
+    "phoneNumber": "+91 80 6526 8526",
+    "address": "L 166, 5th Main, Outer Ring Rd, Sector 6, HSR Layout, Bengaluru, Karnataka 560102, India",
+    "city": "Bengaluru",
+    "location": { "latitude": 12.9161716, "longitude": 77.630486 }
+  },
+  {
+    "id": "aster-cmi-hebbal",
+    "placeId": "ChIJ0zFTdYkXrjsRLHNfpQq8LmI",
+    "name": "Aster CMI Hospital",
+    "phoneNumber": "+91 80 4342 0100",
+    "address": "43/2, NH 7, New Airport Road, Sahakar Nagar, Bengaluru, Karnataka 560092, India",
+    "city": "Bengaluru",
+    "location": { "latitude": 13.054497, "longitude": 77.5915659 }
+  },
+  {
+    "id": "jayashree-multispeciality-begur",
+    "placeId": "ChIJeQuimcsUrjsRDHxpIrYcUFg",
+    "name": "Jayashree Multi Speciality Hospital",
+    "phoneNumber": "+91 80889 70970",
+    "address": "25, 26, 27, 1st Cross Rd, Vishwapriya Nagar, Begur, Bengaluru, Karnataka 560068, India",
+    "city": "Bengaluru",
+    "location": { "latitude": 12.8818043, "longitude": 77.6262243 }
+  }
+]

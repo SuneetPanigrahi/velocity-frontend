@@ -108,6 +108,7 @@ function VerdictCard({ result, onRestart, onShare }: Props) {
             key={isEmergency ? "emergency" : (result.specialist ?? "general")}
             bookable={!isEmergency}
             specialist={isEmergency ? "Emergency room / hospital" : (result.specialist ?? "General physician")}
+            triageResult={result}
           />
         </div>
 
