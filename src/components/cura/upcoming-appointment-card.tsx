@@ -1,17 +1,20 @@
 "use client"
 
-import { useState, useSyncExternalStore } from "react"
-import { CalendarCheckIcon, ChevronDownIcon, ChevronUpIcon, XIcon } from "lucide-react"
+import { useState } from "react"
+import Link from "next/link"
+import { ArrowRightIcon, CalendarCheckIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
-import { getAppointmentsSnapshot, removeAppointment, subscribeAppointments, type StoredAppointment } from "@/lib/appointment-storage"
+import { useAppointments } from "@/lib/appointment-storage"
 import { AppointmentProofCard } from "@/components/cura/appointment-proof-card"
+import { RemoveAppointmentButton } from "@/components/cura/remove-appointment-button"
 
-// Must be a stable reference — useSyncExternalStore compares getServerSnapshot's return value
-// with Object.is across calls, and a fresh `[]` literal every render fails that check.
-const EMPTY_APPOINTMENTS: StoredAppointment[] = []
+// Only this many get rendered inline — with several bookings this sidebar sliver isn't the
+// place to show them all (that's /appointments, a dedicated page with room for each one's QR,
+// transcript, etc.). This stays a quick "yes, something's booked" glance plus a way in.
+const MAX_INLINE = 2
 
 // Reads from localStorage — the "reminder" this app can actually promise is "your booked
 // appointment is still here whenever you come back to this device/browser", not a scheduled
@@ -19,19 +22,17 @@ const EMPTY_APPOINTMENTS: StoredAppointment[] = []
 // and still isn't reliable enough to be worth promising for a booking made minutes ago in a
 // demo). useSyncExternalStore (not a fetch-on-mount effect) because localStorage is exactly
 // the "external store" it exists for — it also keeps server/client render output consistent
-// (getServerSnapshot below) instead of a client-only hydration patch. See
-// src/lib/appointment-storage.ts.
+// instead of a client-only hydration patch. See src/lib/appointment-storage.ts.
 function UpcomingAppointmentCard() {
-  const appointments = useSyncExternalStore(subscribeAppointments, getAppointmentsSnapshot, () => EMPTY_APPOINTMENTS)
+  const appointments = useAppointments()
   // Which cards have their call transcript expanded — plain local UI state, not synced from
   // anywhere external, so a regular useState (not the store above) is the right tool here.
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
 
   if (appointments.length === 0) return null
 
-  function dismiss(id: string) {
-    removeAppointment(id)
-  }
+  const visible = appointments.slice(0, MAX_INLINE)
+  const hiddenCount = appointments.length - visible.length
 
   function toggleChat(id: string) {
     setExpandedIds((prev) => {
@@ -43,15 +44,28 @@ function UpcomingAppointmentCard() {
   }
 
   return (
-    <Card className="border-emerald-500/30 bg-emerald-500/5 shadow-sm">
+    // fade-in rather than a hard cut — this mounts the instant localStorage hydrates (or a
+    // booking completes), and a snap-in reads as more of a glitch than "your appointment is
+    // here."
+    <Card className="animate-in fade-in border-emerald-500/30 bg-emerald-500/5 shadow-sm duration-300">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
-          <CalendarCheckIcon className="size-4" />
-          {appointments.length > 1 ? "Upcoming appointments" : "Upcoming appointment"}
+        <CardTitle className="flex items-center justify-between gap-2 text-emerald-600 dark:text-emerald-400">
+          <span className="flex items-center gap-2">
+            <CalendarCheckIcon className="size-4" />
+            {appointments.length > 1 ? "Upcoming appointments" : "Upcoming appointment"}
+          </span>
+          {appointments.length > 1 && (
+            <Link
+              href="/appointments"
+              className="text-xs font-medium text-muted-foreground hover:text-emerald-600 dark:hover:text-emerald-400"
+            >
+              View all
+            </Link>
+          )}
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {appointments.map((appointment) => {
+        {visible.map((appointment) => {
           // Older entries saved before the transcript field existed won't have one.
           const transcript = appointment.transcript ?? []
           const expanded = expandedIds.has(appointment.id)
@@ -89,16 +103,7 @@ function UpcomingAppointmentCard() {
                     </>
                   )}
                 </dl>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  className="shrink-0 text-muted-foreground hover:text-foreground"
-                  aria-label="Dismiss appointment reminder"
-                  onClick={() => dismiss(appointment.id)}
-                >
-                  <XIcon className="size-3.5" />
-                </Button>
+                <RemoveAppointmentButton appointmentId={appointment.id} specialist={appointment.specialist} />
               </div>
 
               {appointment.summary.status === "success" && appointment.summary.appointmentId && (
@@ -108,6 +113,7 @@ function UpcomingAppointmentCard() {
                     specialist={appointment.specialist}
                     summary={appointment.summary}
                     confirmedAt={appointment.savedAt}
+                    hospitalMapsUrl={appointment.hospitalMapsUrl ?? null}
                   />
                 </div>
               )}
@@ -148,6 +154,15 @@ function UpcomingAppointmentCard() {
             </div>
           )
         })}
+
+        {hiddenCount > 0 && (
+          <Button asChild variant="outline" size="sm" className="justify-between border-emerald-500/30 text-emerald-700 dark:text-emerald-400">
+            <Link href="/appointments">
+              {hiddenCount} more appointment{hiddenCount > 1 ? "s" : ""}
+              <ArrowRightIcon className="size-3.5" />
+            </Link>
+          </Button>
+        )}
       </CardContent>
     </Card>
   )

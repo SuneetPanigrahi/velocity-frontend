@@ -4,19 +4,24 @@ import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import {
   AccessibilityIcon,
+  CalendarCheckIcon,
+  HeartPulseIcon,
   InfoIcon,
   ListChecksIcon,
   LogInIcon,
+  LogOutIcon,
   PhoneCallIcon,
   SendIcon,
   ShieldAlertIcon,
   SparklesIcon,
   StethoscopeIcon,
+  UserIcon,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { PageContent } from "@/components/page-content"
 import { BodyMapDialog } from "@/components/cura/body-map-dialog"
@@ -26,8 +31,11 @@ import { VerdictCard } from "@/components/cura/verdict-card"
 import { VoiceInputButton } from "@/components/cura/voice-input-button"
 import { disclaimer, examplePrompts, getEmergencyResult, VERDICT_MARKER, type ChatTurn, type TriageResult } from "@/lib/cura"
 import type { CouncilResult, TurnVote } from "@/lib/multi-llm-turn"
+import { useAppointments } from "@/lib/appointment-storage"
 import { stripMarkdown } from "@/lib/text"
 import { cn } from "@/lib/utils"
+import { useAuthStore } from "@/stores/auth-store"
+import { useMounted } from "@/hooks/use-mounted"
 
 // Every provider's full answer for a turn, printed to the browser DevTools console (never the
 // visible chat UI) so the "3 AIs independently answered this" story is inspectable without
@@ -70,13 +78,16 @@ const makeVerdictMessage = (result: TriageResult): ChatMessage => ({
 
 // Purely decorative — the actual per-model progress is real and visible in the browser
 // console (see logVotesToBrowserConsole); this just keeps the ~4-12s wait for all three
-// providers from reading as a frozen UI while nothing rotates into view yet. Icons are
-// Icons8 "ios-filled" glyphs (solid black, self-hosted under public/icons/thinking/ rather
-// than hotlinked) — `dark:invert` flips them to white so they still read on a dark background.
+// providers from reading as a frozen UI while nothing rotates into view yet. The first three
+// icons are each provider's actual model brand (Groq serves openai/gpt-oss-120b, OpenRouter
+// serves deepseek/deepseek-chat, and Gemini is Gemini — see multi-llm-turn.ts), official
+// simple-icons SVGs self-hosted under public/icons/thinking/ rather than hotlinked. The last
+// is a plain scales glyph (Icons8), unrelated to any one provider. `dark:invert` flips the
+// solid-black artwork to white so it still reads on a dark background.
 const THINKING_STATUSES = [
-  { label: "Consulting Groq…", icon: "/icons/thinking/groq.png" },
-  { label: "Cross-checking with Gemini…", icon: "/icons/thinking/gemini.png" },
-  { label: "Verifying with DeepSeek V3…", icon: "/icons/thinking/deepseek.png" },
+  { label: "Consulting Groq…", icon: "/icons/thinking/openai.svg" },
+  { label: "Cross-checking with Gemini…", icon: "/icons/thinking/gemini.svg" },
+  { label: "Verifying with DeepSeek V3…", icon: "/icons/thinking/deepseek.svg" },
   { label: "Comparing answers…", icon: "/icons/thinking/compare.png" },
 ]
 
@@ -109,6 +120,15 @@ export default function Home() {
   const lastVerdictRef = useRef<HTMLDivElement>(null)
 
   const lastMessage = messages[messages.length - 1]
+  const appointmentCount = useAppointments().length
+  const user = useAuthStore((state) => state.user)
+  const logout = useAuthStore((state) => state.logout)
+  // Appointment count and signed-in state both come from client-only persisted storage
+  // (localStorage / zustand) — the server (and this component's very first client render, to
+  // match it) has no way to know either, so both start "empty/signed-out" and flip once
+  // hydrated. Gating this section's opacity on `mounted` turns that flip into a quick fade
+  // instead of a visible pop from the wrong state to the right one.
+  const mounted = useMounted()
 
   // The index itself resets to 0 wherever a turn actually starts (askTriageApi), alongside
   // setThinking(true) — this effect only owns the recurring subscription while thinking is
@@ -147,7 +167,10 @@ export default function Home() {
   useEffect(() => {
     // The input is disabled while a reply is in flight, which makes the browser drop focus —
     // without this, the user has to click back into the field after every single reply.
-    if (!thinking) inputRef.current?.focus()
+    // `preventScroll` matters most on mount: this also fires on initial load (thinking starts
+    // false), and a bare `.focus()` on a below-the-fold input yanks the whole page's scroll
+    // position down to bring it into view, clipping the hero under the sticky navbar.
+    if (!thinking) inputRef.current?.focus({ preventScroll: true })
   }, [thinking])
 
   // Groq, Gemini, and DeepSeek V3 each independently generate the ENTIRE next turn — question
@@ -225,12 +248,42 @@ export default function Home() {
       showChatbot={false}
       navbarTitle="Pre-visit"
       navbarActions={
-        <Button asChild variant="ghost" size="sm" className="gap-1.5">
-          <Link href="/login">
-            <LogInIcon className="size-3.5" />
-            Sign in
-          </Link>
-        </Button>
+        <div className={cn("flex items-center gap-2 transition-opacity duration-300", mounted ? "opacity-100" : "opacity-0")}>
+          <Button asChild variant="ghost" size="sm" className="gap-1.5">
+            <Link href="/appointments">
+              <CalendarCheckIcon className="size-3.5" />
+              My appointments
+              {appointmentCount > 0 && (
+                <Badge className="h-4.5 min-w-4.5 justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground">
+                  {appointmentCount}
+                </Badge>
+              )}
+            </Link>
+          </Button>
+          {user ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="sm" className="gap-1.5">
+                  <UserIcon className="size-3.5" />
+                  {user.name.split(" ")[0]}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={logout} variant="destructive">
+                  <LogOutIcon className="size-3.5" />
+                  Sign out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <Button asChild variant="ghost" size="sm" className="gap-1.5">
+              <Link href="/login">
+                <LogInIcon className="size-3.5" />
+                Sign in
+              </Link>
+            </Button>
+          )}
+        </div>
       }
     >
       <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 [background:radial-gradient(120%_60%_at_50%_-10%,color-mix(in_oklch,var(--primary)_7%,transparent),transparent_60%)]">
@@ -238,13 +291,20 @@ export default function Home() {
             to the chat itself rather than permanently eating into a fixed-height layout. */}
         {messages.length === 1 && (
           <div className="mx-auto max-w-2xl pt-8 pb-1 text-center lg:pt-12">
+            <div className="mb-4 inline-flex items-center gap-1.5 rounded-full border border-primary/20 bg-primary/5 px-3 py-1 text-xs font-medium text-primary">
+              <HeartPulseIcon className="size-3.5" />
+              AI-powered care navigation
+            </div>
             <h1 className="text-3xl font-bold tracking-tight text-balance sm:text-4xl">
-              Tell us what&apos;s wrong. <span className="text-primary">We&apos;ll tell you what&apos;s next.</span>
+              Tell us what&apos;s wrong.{" "}
+              <span className="bg-gradient-to-r from-primary to-teal-500 bg-clip-text text-transparent">
+                We&apos;ll tell you what&apos;s next.
+              </span>
             </h1>
             <p className="mt-3 text-sm text-balance text-muted-foreground sm:text-base">
               A quick, guided conversation about your symptoms — then a clear next step: how urgent it is, which specialist to see, and doctors nearby.
             </p>
-            <div className="mt-5 flex items-start gap-2 rounded-xl border bg-card/60 px-4 py-3 text-left text-xs text-muted-foreground shadow-sm sm:text-sm">
+            <div className="mt-5 flex items-start gap-2 rounded-2xl border bg-card/60 px-4 py-3 text-left text-xs text-muted-foreground shadow-sm sm:text-sm">
               <InfoIcon className="mt-0.5 size-4 shrink-0 text-primary" />
               <span>{disclaimer} If you believe this is an emergency, call 112 now.</span>
             </div>
@@ -260,7 +320,7 @@ export default function Home() {
           )}
         >
           <div className="flex shrink-0 items-center gap-3 border-b bg-gradient-to-b from-primary/[0.04] to-transparent px-4 py-3.5 sm:px-5">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary ring-4 ring-primary/5">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-primary/20 to-primary/5 text-primary ring-4 ring-primary/5">
               <StethoscopeIcon className="size-5" />
             </div>
             <div className="min-w-0">
@@ -290,8 +350,10 @@ export default function Home() {
                         )}
                         <div
                           className={cn(
-                            "max-w-[82%] rounded-2xl px-3.5 py-2 text-sm",
-                            message.role === "assistant" ? "rounded-tl-sm border bg-muted/50" : "rounded-tr-sm bg-primary text-primary-foreground"
+                            "max-w-[82%] rounded-2xl px-3.5 py-2 text-sm shadow-sm",
+                            message.role === "assistant"
+                              ? "rounded-tl-sm border bg-muted/50"
+                              : "rounded-tr-sm bg-gradient-to-br from-primary to-primary/85 text-primary-foreground"
                           )}
                         >
                           {message.text ? (
@@ -332,7 +394,7 @@ export default function Home() {
                   className="rounded-full text-muted-foreground"
                   onClick={() => {
                     setInput(prompt)
-                    inputRef.current?.focus()
+                    inputRef.current?.focus({ preventScroll: true })
                   }}
                 >
                   {prompt}
@@ -356,7 +418,19 @@ export default function Home() {
               onChange={(event) => setInput(event.target.value)}
               aria-label="Describe your symptoms"
             />
-            <Button type="button" variant="ghost" size="icon" aria-label="Point to where it hurts" onClick={() => setBodyMapOpen(true)} disabled={inputDisabled}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Point to where it hurts"
+              onClick={() => setBodyMapOpen(true)}
+              disabled={inputDisabled}
+              // The "Point to where it hurts" pill above (shown only pre-first-message) already
+              // covers this on that screen — showing both crowds an already-tight mobile input
+              // row for no reason. Once the pill's gone, this becomes the only way in, so it
+              // reappears everywhere including mobile.
+              className={cn(messages.length === 1 && "hidden sm:inline-flex")}
+            >
               <AccessibilityIcon />
             </Button>
             <VoiceInputButton disabled={inputDisabled} onTranscript={(text) => setInput((prev) => (prev ? `${prev} ${text}` : text))} />
@@ -419,7 +493,7 @@ export default function Home() {
         onOpenChange={setBodyMapOpen}
         onSelect={(phrase) => {
           setInput((prev) => (prev ? `${prev} ${phrase}` : `${phrase} `))
-          setTimeout(() => inputRef.current?.focus(), 120)
+          setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 120)
         }}
       />
 
