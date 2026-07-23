@@ -18,6 +18,7 @@ const placeResultSchema = z.object({
   userRatingCount: z.number().optional(),
   currentOpeningHours: z.object({ openNow: z.boolean().optional() }).optional(),
   googleMapsUri: z.string().optional(),
+  internationalPhoneNumber: z.string().optional(),
   location: z.object({ latitude: z.number(), longitude: z.number() }).optional(),
 });
 const placesResponseSchema = z.object({ places: z.array(placeResultSchema).optional() });
@@ -30,6 +31,7 @@ const FIELD_MASK = [
   "places.userRatingCount",
   "places.currentOpeningHours.openNow",
   "places.googleMapsUri",
+  "places.internationalPhoneNumber",
   "places.location",
 ].join(",");
 
@@ -106,6 +108,7 @@ export async function POST(request: Request) {
         userRatingCount: place.userRatingCount ?? null,
         isOpenNow: place.currentOpeningHours?.openNow ?? null,
         mapsUrl: place.googleMapsUri ?? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place.displayName?.text ?? specialist)}`,
+        phoneNumber: place.internationalPhoneNumber ?? null,
         distanceKm: place.location
           ? Math.round(haversineKm(latitude, longitude, place.location.latitude, place.location.longitude) * 10) / 10
           : null,

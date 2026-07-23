@@ -1,10 +1,12 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
+import Link from "next/link"
 import {
   AccessibilityIcon,
+  InfoIcon,
   ListChecksIcon,
-  MessageCircleIcon,
+  LogInIcon,
   PhoneCallIcon,
   SendIcon,
   ShieldAlertIcon,
@@ -19,9 +21,10 @@ import { Input } from "@/components/ui/input"
 import { PageContent } from "@/components/page-content"
 import { BodyMapDialog } from "@/components/cura/body-map-dialog"
 import { CuraReport } from "@/components/cura/cura-report"
+import { UpcomingAppointmentCard } from "@/components/cura/upcoming-appointment-card"
 import { VerdictCard } from "@/components/cura/verdict-card"
 import { VoiceInputButton } from "@/components/cura/voice-input-button"
-import { examplePrompts, getEmergencyResult, VERDICT_MARKER, type ChatTurn, type TriageResult } from "@/lib/cura"
+import { disclaimer, examplePrompts, getEmergencyResult, VERDICT_MARKER, type ChatTurn, type TriageResult } from "@/lib/cura"
 import { stripMarkdown } from "@/lib/text"
 import { cn } from "@/lib/utils"
 
@@ -198,13 +201,48 @@ export default function Home() {
   const hasVerdict = messages.some((message) => message.verdict)
 
   return (
-    <PageContent showFooter={false} showChatbot={false}>
-      <div className="mx-auto grid w-full max-w-6xl flex-1 gap-5 px-4 py-5 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start lg:py-8">
+    <PageContent
+      showFooter={false}
+      showChatbot={false}
+      navbarTitle="Pre-visit"
+      navbarActions={
+        <Button asChild variant="ghost" size="sm" className="gap-1.5">
+          <Link href="/login">
+            <LogInIcon className="size-3.5" />
+            Sign in
+          </Link>
+        </Button>
+      }
+    >
+      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 [background:radial-gradient(120%_60%_at_50%_-10%,color-mix(in_oklch,var(--primary)_7%,transparent),transparent_60%)]">
+        {/* Only shown before the conversation starts — once it's underway this space goes back
+            to the chat itself rather than permanently eating into a fixed-height layout. */}
+        {messages.length === 1 && (
+          <div className="mx-auto max-w-2xl pt-8 pb-1 text-center lg:pt-12">
+            <h1 className="text-3xl font-bold tracking-tight text-balance sm:text-4xl">
+              Tell us what&apos;s wrong. <span className="text-primary">We&apos;ll tell you what&apos;s next.</span>
+            </h1>
+            <p className="mt-3 text-sm text-balance text-muted-foreground sm:text-base">
+              A quick, guided conversation about your symptoms — then a clear next step: how urgent it is, which specialist to see, and doctors nearby.
+            </p>
+            <div className="mt-5 flex items-start gap-2 rounded-xl border bg-card/60 px-4 py-3 text-left text-xs text-muted-foreground shadow-sm sm:text-sm">
+              <InfoIcon className="mt-0.5 size-4 shrink-0 text-primary" />
+              <span>{disclaimer} If you believe this is an emergency, call 112 now.</span>
+            </div>
+          </div>
+        )}
+
+        <div className="grid flex-1 gap-6 py-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start lg:py-8">
         {/* Chat column */}
-        <div className="flex h-[75vh] min-h-0 flex-col overflow-hidden rounded-xl border bg-card shadow-sm lg:h-[calc(100vh-7rem)]">
-          <div className="flex shrink-0 items-center gap-3 border-b px-4 py-3">
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-              <StethoscopeIcon className="size-4.5" />
+        <div
+          className={cn(
+            "relative flex min-h-0 flex-col overflow-hidden rounded-2xl border bg-card shadow-lg shadow-primary/5 ring-1 ring-primary/5 before:absolute before:inset-x-0 before:top-0 before:z-10 before:h-1 before:bg-gradient-to-r before:from-primary before:via-primary/60 before:to-primary/20",
+            messages.length === 1 ? "h-[60vh] lg:h-[calc(100vh-22rem)]" : "h-[75vh] lg:h-[calc(100vh-7rem)]"
+          )}
+        >
+          <div className="flex shrink-0 items-center gap-3 border-b bg-gradient-to-b from-primary/[0.04] to-transparent px-4 py-3.5 sm:px-5">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary ring-4 ring-primary/5">
+              <StethoscopeIcon className="size-5" />
             </div>
             <div className="min-w-0">
               <p className="font-heading text-sm font-semibold">Cura AI care guide</p>
@@ -254,6 +292,36 @@ export default function Home() {
             </div>
           </div>
 
+          {messages.length === 1 && (
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t px-3 pt-2.5 pb-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="gap-1.5 rounded-full border-primary/30 text-primary hover:bg-primary/5"
+                onClick={() => setBodyMapOpen(true)}
+              >
+                <AccessibilityIcon className="size-3.5" />
+                Point to where it hurts
+              </Button>
+              {examplePrompts.map((prompt) => (
+                <Button
+                  key={prompt}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="rounded-full text-muted-foreground"
+                  onClick={() => {
+                    setInput(prompt)
+                    inputRef.current?.focus()
+                  }}
+                >
+                  {prompt}
+                </Button>
+              ))}
+            </div>
+          )}
+
           <form
             onSubmit={(event) => {
               event.preventDefault()
@@ -281,7 +349,9 @@ export default function Home() {
 
         {/* Sidebar */}
         <div className="flex flex-col gap-4">
-          <Card className="border-red-500/30 bg-red-500/5">
+          <UpcomingAppointmentCard />
+
+          <Card className="border-red-500/30 bg-red-500/5 shadow-sm">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-red-600 dark:text-red-400">
                 <ShieldAlertIcon className="size-4" />
@@ -294,7 +364,7 @@ export default function Home() {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card className="shadow-sm">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <ListChecksIcon className="size-4 text-primary" />
@@ -318,41 +388,10 @@ export default function Home() {
             </CardContent>
           </Card>
 
-          {messages.length === 1 && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <MessageCircleIcon className="size-4 text-primary" />
-                  Try an example
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="flex flex-wrap gap-1.5">
-                <Button type="button" variant="outline" size="sm" className="gap-1.5 rounded-full" onClick={() => setBodyMapOpen(true)}>
-                  <AccessibilityIcon className="size-3.5" />
-                  Point to where it hurts
-                </Button>
-                {examplePrompts.map((prompt) => (
-                  <Button
-                    key={prompt}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="rounded-full text-muted-foreground"
-                    onClick={() => {
-                      setInput(prompt)
-                      inputRef.current?.focus()
-                    }}
-                  >
-                    {prompt}
-                  </Button>
-                ))}
-              </CardContent>
-            </Card>
-          )}
-
           <p className="px-1 text-xs text-muted-foreground">
             Your privacy matters — don&apos;t enter personally identifying details.
           </p>
+        </div>
         </div>
       </div>
 

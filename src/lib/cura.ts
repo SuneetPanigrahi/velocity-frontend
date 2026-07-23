@@ -47,13 +47,16 @@ export const doctorSchema = z.object({
   userRatingCount: z.number().nullable(),
   isOpenNow: z.boolean().nullable(),
   mapsUrl: z.string(),
+  // International format (e.g. "+91 98765 43210") — dialable as-is via a tel: link from any
+  // device locale, unlike the national format. Null if Places has no number on file.
+  phoneNumber: z.string().nullable(),
   // Straight-line distance from the user's location, computed server-side from the place's
   // coordinates (null if Places didn't return a location for this result).
   distanceKm: z.number().nullable(),
 });
 export type Doctor = z.infer<typeof doctorSchema>;
 
-const disclaimer = "This is care-navigation guidance, not a medical diagnosis. If symptoms are severe, worsening, or you feel unsafe, seek urgent medical help.";
+export const disclaimer = "This is care-navigation guidance, not a medical diagnosis. If symptoms are severe, worsening, or you feel unsafe, seek urgent medical help.";
 
 const emergencyResult = triageResultSchema.parse({
   done: true,

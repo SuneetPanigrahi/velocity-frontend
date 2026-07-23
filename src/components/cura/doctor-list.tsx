@@ -1,13 +1,14 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { CalendarPlusIcon, ExternalLinkIcon, HospitalIcon, NavigationIcon, StarIcon } from "lucide-react"
+import { CalendarPlusIcon, ExternalLinkIcon, HospitalIcon, NavigationIcon, PhoneCallIcon, PhoneIcon, StarIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
 import { practoSearchUrl } from "@/lib/practo"
-import type { Doctor } from "@/lib/cura"
+import { CallBookingDialog } from "@/components/cura/call-booking-dialog"
+import type { Doctor, TriageResult } from "@/lib/cura"
 
 type Status = "idle" | "locating" | "loading" | "error" | "done"
 
@@ -76,10 +77,22 @@ function BookOnPractoButton({
 
 // Caller must render this with `key={specialist}` — that's what resets state when the
 // specialist changes, instead of an internal effect.
-function DoctorList({ specialist, bookable = true }: { specialist: string; bookable?: boolean }) {
+function DoctorList({
+  specialist,
+  bookable = true,
+  triageResult,
+}: {
+  specialist: string
+  bookable?: boolean
+  // Only needed for the "have AI call" flow (it fills in the agent's system prompt) — the
+  // per-doctor call button stays hidden without it rather than opening a dialog it can't
+  // actually submit.
+  triageResult?: TriageResult
+}) {
   const [status, setStatus] = useState<Status>("idle")
   const [doctors, setDoctors] = useState<Doctor[]>([])
   const [errorMessage, setErrorMessage] = useState("")
+  const [callDoctor, setCallDoctor] = useState<Doctor | null>(null)
   // Opportunistic only — resolved from the same geolocation permission used for the nearby-
   // doctor search (or from BookOnPractoButton's own lookup), purely to pre-fill Practo's
   // city and avoid asking for location twice. Booking works fine without it.
@@ -255,16 +268,39 @@ function DoctorList({ specialist, bookable = true }: { specialist: string; booka
                   )}
                 </div>
               </div>
-              <a
-                href={doctor.mapsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={`Open ${doctor.name} in Maps`}
-                className="shrink-0 text-muted-foreground hover:text-foreground"
-              >
-                <ExternalLinkIcon className="size-4" />
-              </a>
+              <div className="flex shrink-0 items-center gap-3">
+                {doctor.phoneNumber && (
+                  <a
+                    href={`tel:${doctor.phoneNumber.replace(/[^\d+]/g, "")}`}
+                    aria-label={`Call ${doctor.name} at ${doctor.phoneNumber}`}
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    <PhoneIcon className="size-4" />
+                  </a>
+                )}
+                <a
+                  href={doctor.mapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`Open ${doctor.name} in Maps`}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <ExternalLinkIcon className="size-4" />
+                </a>
+              </div>
             </div>
+            {bookable && triageResult && doctor.phoneNumber && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="mt-2 gap-1.5"
+                onClick={() => setCallDoctor(doctor)}
+              >
+                <PhoneCallIcon className="size-3.5" />
+                Have AI call to book
+              </Button>
+            )}
           </li>
         ))}
       </ul>
@@ -272,6 +308,17 @@ function DoctorList({ specialist, bookable = true }: { specialist: string; booka
         <div className="mt-2">
           <BookOnPractoButton specialist={specialist} cachedCity={practoCity} onCityResolved={setPractoCity} />
         </div>
+      )}
+      {callDoctor && triageResult && (
+        <CallBookingDialog
+          open={callDoctor !== null}
+          onOpenChange={(next) => {
+            if (!next) setCallDoctor(null)
+          }}
+          doctor={callDoctor}
+          specialist={specialist}
+          result={triageResult}
+        />
       )}
     </div>
   )

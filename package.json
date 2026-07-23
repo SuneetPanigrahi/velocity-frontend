@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.112.4",
+    "@broberg/bodymap": "^0.2.4",
     "@tanstack/react-query": "^5.101.4",
     "@tanstack/react-table": "^8.21.3",
     "axios": "^1.18.1",
@@ -29,6 +30,7 @@
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.6.0",
     "tw-animate-css": "^1.4.0",
+    "twilio": "^6.0.2",
     "zod": "^4.4.3",
     "zustand": "^5.0.14"
   },
