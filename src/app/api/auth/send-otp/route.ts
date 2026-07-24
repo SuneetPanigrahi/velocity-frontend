@@ -1,0 +1,33 @@
+import { NextResponse } from "next/server"
+
+import { sendOtpRequestSchema } from "@/lib/auth"
+
+const REQUEST_TIMEOUT_MS = 10_000
+
+export async function POST(request: Request) {
+  const body = sendOtpRequestSchema.safeParse(await request.json())
+  if (!body.success) {
+    console.error("[auth/send-otp] invalid request body", body.error.flatten())
+    return NextResponse.json({ success: false, message: "Invalid request body." }, { status: 400 })
+  }
+
+  const backendBaseUrl = process.env.BACKEND_BASE_URL
+  if (!backendBaseUrl) {
+    console.error("[auth/send-otp] missing BACKEND_BASE_URL")
+    return NextResponse.json({ success: false, message: "Sign in isn't available right now." }, { status: 503 })
+  }
+
+  try {
+    const response = await fetch(`${backendBaseUrl}/api/v1/auth/send-otp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body.data),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
+    const data = await response.json()
+    return NextResponse.json(data, { status: response.status })
+  } catch (error) {
+    console.error("[auth/send-otp] backend request failed", error)
+    return NextResponse.json({ success: false, message: "Could not reach the sign-in service." }, { status: 502 })
+  }
+}

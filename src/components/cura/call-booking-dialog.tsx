@@ -1,7 +1,8 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { CheckCircle2Icon, PhoneCallIcon, XCircleIcon } from "lucide-react"
+import Link from "next/link"
+import { CheckCircle2Icon, LogInIcon, PhoneCallIcon, XCircleIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -16,6 +17,7 @@ import { AppointmentProofCard } from "@/components/cura/appointment-proof-card"
 import type { BookingSummary, TranscriptTurn } from "@/lib/appointment-call"
 import type { Doctor } from "@/lib/cura"
 import type { TriageResult, Urgency } from "@/lib/cura"
+import { useAuthStore } from "@/stores/auth-store"
 
 const severityLabels: Record<Urgency, string> = {
   low: "Low urgency",
@@ -39,8 +41,9 @@ type Props = {
 }
 
 function CallBookingDialog({ open, onOpenChange, doctor, hospitalId, specialist, result }: Props) {
+  const user = useAuthStore((state) => state.user)
   const [stage, setStage] = useState<Stage>("form")
-  const [patientName, setPatientName] = useState("")
+  const [patientName, setPatientName] = useState(user?.name ?? "")
   const [preferredDate, setPreferredDate] = useState("")
   const [preferredTime, setPreferredTime] = useState("")
   const [callId, setCallId] = useState<string | null>(null)
@@ -63,7 +66,7 @@ function CallBookingDialog({ open, onOpenChange, doctor, hospitalId, specialist,
           setSummary(data.summary)
           setStage("done")
           if (data.status === "success" && data.summary) {
-            const appointment = saveAppointment(specialist, patientName, data.summary, data.transcript)
+            const appointment = saveAppointment(specialist, patientName, data.summary, data.transcript, doctor.mapsUrl)
             setConfirmedAt(appointment.savedAt)
           }
         }
@@ -72,11 +75,23 @@ function CallBookingDialog({ open, onOpenChange, doctor, hospitalId, specialist,
       }
     }, 2000)
     return () => clearInterval(interval)
-  }, [stage, callId, specialist, patientName])
+  }, [stage, callId, specialist, patientName, doctor.mapsUrl])
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
   }, [transcript])
+
+  // Back to the form, not straight to another call — the patient name/date/time are still
+  // filled in from last time, but a failed call often means the clinic wants a different slot,
+  // so let them adjust before retrying rather than resubmitting the exact thing that just failed.
+  function retryCall() {
+    setStage("form")
+    setCallId(null)
+    setTranscript([])
+    setSummary(null)
+    setConfirmedAt(null)
+    setStartError(null)
+  }
 
   async function startCall() {
     setStarting(true)
@@ -117,73 +132,107 @@ function CallBookingDialog({ open, onOpenChange, doctor, hospitalId, specialist,
           Have AI call {doctor.name}
         </DialogTitle>
         <DialogDescription>
-          {stage === "form" && "An AI agent will call this clinic and try to book an appointment on your behalf."}
-          {stage === "calling" && "Call in progress — this can take a minute."}
-          {stage === "done" && "Call finished."}
+          {!user && "Sign in first — booking places a real phone call and saves the confirmation to your account."}
+          {user && stage === "form" && "An AI agent will call this clinic and try to book an appointment on your behalf."}
+          {user && stage === "calling" && "Call in progress — this can take a minute."}
+          {user && stage === "done" && "Call finished."}
         </DialogDescription>
 
-        {stage === "form" && (
-          <div className="flex flex-col gap-3">
-            <div className="grid gap-1.5">
-              <Label htmlFor="call-patient-name">Patient name</Label>
-              <Input id="call-patient-name" value={patientName} onChange={(e) => setPatientName(e.target.value)} placeholder="Full name" />
+        {!user ? (
+          <div className="flex flex-col items-center gap-3 py-2 text-center">
+            <div className="flex size-11 items-center justify-center rounded-full bg-primary/10 text-primary">
+              <LogInIcon className="size-5" />
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="grid gap-1.5">
-                <Label htmlFor="call-date">Preferred date</Label>
-                <Input id="call-date" type="date" value={preferredDate} onChange={(e) => setPreferredDate(e.target.value)} />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="call-time">Preferred time</Label>
-                <Input id="call-time" value={preferredTime} onChange={(e) => setPreferredTime(e.target.value)} placeholder="e.g. morning" />
-              </div>
-            </div>
-            {startError && <p className="text-sm text-red-600 dark:text-red-400">{startError}</p>}
-            <Button onClick={startCall} disabled={!patientName.trim() || starting} className="gap-1.5">
-              {starting ? <Spinner className="size-4" /> : <PhoneCallIcon className="size-4" />}
-              {starting ? "Placing call…" : "Start call"}
+            <p className="text-sm text-muted-foreground">
+              Create an account or sign in so this booking — and its proof — is saved to you.
+            </p>
+            <Button asChild className="w-full gap-1.5">
+              <Link href="/login">
+                <LogInIcon className="size-4" />
+                Sign in to book
+              </Link>
             </Button>
           </div>
-        )}
-
-        {(stage === "calling" || stage === "done") && (
-          <div className="flex flex-col gap-3">
-            {stage === "calling" && (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Spinner className="size-4" />
-                Calling {doctor.name}…
-              </div>
-            )}
-
-            {stage === "done" && summary && <BookingSummaryCard summary={summary} />}
-
-            {stage === "done" && summary?.status === "success" && confirmedAt && (
-              <AppointmentProofCard patientName={patientName} specialist={specialist} summary={summary} confirmedAt={confirmedAt} />
-            )}
-
-            {transcript.length > 0 && (
-              <div className="flex max-h-56 flex-col gap-2 overflow-y-auto rounded-lg border border-border bg-muted/30 p-3">
-                {transcript.map((turn, index) => (
-                  <div
-                    key={index}
-                    className={cn(
-                      "max-w-[85%] rounded-lg px-3 py-1.5 text-xs",
-                      turn.speaker === "agent" ? "self-end bg-primary/10 text-foreground" : "self-start bg-card text-foreground border border-border"
-                    )}
-                  >
-                    {turn.text}
+        ) : (
+          <>
+            {stage === "form" && (
+              <div className="flex flex-col gap-3">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="call-patient-name">Patient name</Label>
+                  <Input id="call-patient-name" value={patientName} onChange={(e) => setPatientName(e.target.value)} placeholder="Full name" />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="call-date">Preferred date</Label>
+                    <Input id="call-date" type="date" value={preferredDate} onChange={(e) => setPreferredDate(e.target.value)} />
                   </div>
-                ))}
-                <div ref={transcriptEndRef} />
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="call-time">Preferred time</Label>
+                    <Input id="call-time" value={preferredTime} onChange={(e) => setPreferredTime(e.target.value)} placeholder="e.g. morning" />
+                  </div>
+                </div>
+                {startError && <p className="text-sm text-red-600 dark:text-red-400">{startError}</p>}
+                <Button onClick={startCall} disabled={!patientName.trim() || starting} className="gap-1.5">
+                  {starting ? <Spinner className="size-4" /> : <PhoneCallIcon className="size-4" />}
+                  {starting ? "Placing call…" : "Start call"}
+                </Button>
               </div>
             )}
 
-            {stage === "done" && (
-              <Button variant="outline" onClick={() => onOpenChange(false)}>
-                Close
-              </Button>
+            {(stage === "calling" || stage === "done") && (
+              <div className="flex flex-col gap-3">
+                {stage === "calling" && (
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Spinner className="size-4" />
+                    Calling {doctor.name}…
+                  </div>
+                )}
+
+                {stage === "done" && summary && <BookingSummaryCard summary={summary} />}
+
+                {stage === "done" && summary?.status === "success" && confirmedAt && (
+                  <AppointmentProofCard
+                    patientName={patientName}
+                    specialist={specialist}
+                    summary={summary}
+                    confirmedAt={confirmedAt}
+                    hospitalMapsUrl={doctor.mapsUrl}
+                  />
+                )}
+
+                {transcript.length > 0 && (
+                  <div className="flex max-h-56 flex-col gap-2 overflow-y-auto rounded-lg border border-border bg-muted/30 p-3">
+                    {transcript.map((turn, index) => (
+                      <div
+                        key={index}
+                        className={cn(
+                          "max-w-[85%] rounded-lg px-3 py-1.5 text-xs",
+                          turn.speaker === "agent" ? "self-end bg-primary/10 text-foreground" : "self-start bg-card text-foreground border border-border"
+                        )}
+                      >
+                        {turn.text}
+                      </div>
+                    ))}
+                    <div ref={transcriptEndRef} />
+                  </div>
+                )}
+
+                {stage === "done" && (
+                  <div className="flex gap-2">
+                    {summary?.status === "failed" && (
+                      <Button onClick={retryCall} className="flex-1 gap-1.5">
+                        <PhoneCallIcon className="size-4" />
+                        Call again
+                      </Button>
+                    )}
+                    <Button variant="outline" onClick={() => onOpenChange(false)} className={cn(summary?.status === "failed" && "flex-1")}>
+                      Close
+                    </Button>
+                  </div>
+                )}
+              </div>
             )}
-          </div>
+          </>
         )}
       </DialogContent>
     </Dialog>

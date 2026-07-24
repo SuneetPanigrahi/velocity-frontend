@@ -17,6 +17,10 @@ export const appointmentProofSchema = z.object({
   time: z.string().nullable(),
   consultationType: z.string().nullable(),
   confirmedAt: z.string(),
+  // The hospital's Google Places listing (doctor.mapsUrl from the search that led to this
+  // booking) — not part of BookingSummary since that's the AI call's own account of what the
+  // clinic said, and the clinic never speaks a Maps URL out loud.
+  hospitalMapsUrl: z.string().nullable(),
 })
 export type AppointmentProof = z.infer<typeof appointmentProofSchema>
 
@@ -58,7 +62,13 @@ export function buildAppointmentProofUrl(origin: string, proof: AppointmentProof
 // Only ever called for a successful, appointmentId-confirmed booking (see the enforcement in
 // appointment-call.ts) — patientName/specialist come from the booking form, not the model, so
 // they're always present even though the rest of the summary is model-produced and nullable.
-export function buildAppointmentProof(patientName: string, specialist: string, summary: BookingSummary, confirmedAt: string): AppointmentProof | null {
+export function buildAppointmentProof(
+  patientName: string,
+  specialist: string,
+  summary: BookingSummary,
+  confirmedAt: string,
+  hospitalMapsUrl: string | null
+): AppointmentProof | null {
   if (!summary.appointmentId?.trim()) return null
   return {
     appointmentId: summary.appointmentId,
@@ -70,5 +80,6 @@ export function buildAppointmentProof(patientName: string, specialist: string, s
     time: summary.time,
     consultationType: summary.consultationType,
     confirmedAt,
+    hospitalMapsUrl,
   }
 }

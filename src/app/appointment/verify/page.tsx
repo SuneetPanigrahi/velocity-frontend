@@ -4,6 +4,7 @@ import { CalendarIcon, CheckCircle2Icon, ClockIcon, HospitalIcon, ShieldAlertIco
 
 import { Card, CardContent } from "@/components/ui/card"
 import { decodeAppointmentProof } from "@/lib/appointment-proof"
+import { DownloadProofButton } from "@/components/cura/download-proof-button"
 
 export const metadata: Metadata = { title: "Appointment proof · Pre-visit" }
 
@@ -41,7 +42,9 @@ export default async function VerifyAppointmentPage({ searchParams }: { searchPa
               <dl className="mt-3 flex flex-col gap-2.5 text-sm">
                 <ProofRow icon={UserIcon} label="Patient" value={proof.patientName} />
                 <ProofRow icon={StethoscopeIcon} label="Specialist" value={proof.specialist} />
-                {proof.hospital && <ProofRow icon={HospitalIcon} label="Hospital" value={proof.hospital} />}
+                {proof.hospital && (
+                  <ProofRow icon={HospitalIcon} label="Hospital" value={proof.hospital} href={proof.hospitalMapsUrl} />
+                )}
                 {proof.doctor && <ProofRow icon={UserIcon} label="Doctor" value={proof.doctor} />}
                 {(proof.date || proof.time) && (
                   <ProofRow icon={CalendarIcon} label="When" value={[proof.date, proof.time].filter(Boolean).join(" · ")} />
@@ -52,6 +55,8 @@ export default async function VerifyAppointmentPage({ searchParams }: { searchPa
               <p className="mt-4 text-center text-[11px] text-muted-foreground">
                 Booked by Pre-visit&apos;s AI calling agent, confirmed {new Date(proof.confirmedAt).toLocaleString()}.
               </p>
+
+              <DownloadProofButton proof={proof} />
             </CardContent>
           </Card>
         ) : (
@@ -68,13 +73,31 @@ export default async function VerifyAppointmentPage({ searchParams }: { searchPa
   )
 }
 
-function ProofRow({ icon: Icon, label, value }: { icon: React.ComponentType<{ className?: string }>; label: string; value: string }) {
+function ProofRow({
+  icon: Icon,
+  label,
+  value,
+  href,
+}: {
+  icon: React.ComponentType<{ className?: string }>
+  label: string
+  value: string
+  href?: string | null
+}) {
   return (
     <div className="flex items-start gap-2">
       <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0">
         <dt className="text-xs text-muted-foreground">{label}</dt>
-        <dd className="truncate font-medium">{value}</dd>
+        {href ? (
+          <dd className="truncate">
+            <a href={href} target="_blank" rel="noopener noreferrer" className="font-medium text-primary hover:underline">
+              {value}
+            </a>
+          </dd>
+        ) : (
+          <dd className="truncate font-medium">{value}</dd>
+        )}
       </div>
     </div>
   )

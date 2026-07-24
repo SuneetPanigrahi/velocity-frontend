@@ -16,7 +16,9 @@ function AppointmentQrCode({ value, size = 176 }: { value: string; size?: number
     // No synchronous reset to null here — `value` is effectively stable per mount in this
     // app's usage (a proof URL, computed once), so keeping the previous image up while a new
     // one loads (rather than flashing back to the spinner) is both simpler and better UX.
-    QRCode.toDataURL(value, { width: size, margin: 1 })
+    // "L" (not the default "M") — less redundancy, but fewer/larger modules for the same
+    // payload, which matters more for camera scanning at these small on-screen sizes.
+    QRCode.toDataURL(value, { width: size, margin: 2, errorCorrectionLevel: "L" })
       .then((url) => {
         if (!cancelled) setDataUrl(url)
       })

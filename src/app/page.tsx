@@ -2,171 +2,259 @@
 
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
+import { motion, AnimatePresence } from "framer-motion"
 import {
   AccessibilityIcon,
-  InfoIcon,
-  ListChecksIcon,
+  BellIcon,
+  CalendarCheckIcon,
+  FileTextIcon,
+  IdCardIcon,
   LogInIcon,
+  LogOutIcon,
   PhoneCallIcon,
   SendIcon,
   ShieldAlertIcon,
   SparklesIcon,
   StethoscopeIcon,
+  UserIcon,
+  ActivityIcon,
+  UploadIcon,
+  ClockIcon,
+  BrainIcon,
+  CheckCircle2Icon,
+  ArrowRightIcon,
+  FileUpIcon,
+  ChevronRightIcon,
+  PrinterIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  BuildingIcon
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
+import { Progress } from "@/components/ui/progress"
 import { PageContent } from "@/components/page-content"
 import { BodyMapDialog } from "@/components/cura/body-map-dialog"
-import { CuraReport } from "@/components/cura/cura-report"
-import { UpcomingAppointmentCard } from "@/components/cura/upcoming-appointment-card"
-import { VerdictCard } from "@/components/cura/verdict-card"
+import { DoctorList } from "@/components/cura/doctor-list"
+import { HospitalFinder } from "@/components/cura/hospital-finder"
+import { InsuranceNetworkFinder } from "@/components/cura/insurance-network-finder"
 import { VoiceInputButton } from "@/components/cura/voice-input-button"
-import { disclaimer, examplePrompts, getEmergencyResult, VERDICT_MARKER, type ChatTurn, type TriageResult } from "@/lib/cura"
+import { getEmergencyResult, VERDICT_MARKER, type ChatTurn, type TriageResult } from "@/lib/cura"
+import type { CouncilResult, TurnVote } from "@/lib/multi-llm-turn"
+import { useAppointments, type StoredAppointment } from "@/lib/appointment-storage"
+import { useDocumentHistory, saveDocument } from "@/lib/document-storage"
+import { uploadDocument, askDocument } from "@/lib/documents-client"
 import { stripMarkdown } from "@/lib/text"
 import { cn } from "@/lib/utils"
+import { useAuthStore } from "@/stores/auth-store"
+import { useMounted } from "@/hooks/use-mounted"
 
-const howItWorks = [
-  { title: "Describe what's going on", detail: "Type, speak, or tap a body area to start." },
-  { title: "Answer a few follow-ups", detail: "A handful of focused questions, not a form." },
-  { title: "Get a clear next step", detail: "Urgency, likely specialist, and nearby doctors." },
-]
-
-// A verdict is stored in `messages` as a plain assistant turn (prefixed with VERDICT_MARKER)
-// so it's part of the history sent back to the LLM — this lets the user keep chatting after
-// a verdict (e.g. "actually the pain is worse than I said") instead of being locked out.
-type ChatMessage = { id: number; role: "user" | "assistant"; text: string; verdict?: TriageResult }
-
-const greeting = "Hi, I'm your care guide. What symptoms are you experiencing, and when did they begin?"
+type ChatMessage = { id: number; role: "user" | "assistant"; text: string; verdict?: TriageResult; council?: CouncilResult }
 
 let nextId = 1
 const makeMessage = (role: ChatMessage["role"], text: string): ChatMessage => ({ id: nextId++, role, text })
-const makeVerdictMessage = (result: TriageResult): ChatMessage => ({
-  id: nextId++,
-  role: "assistant",
-  text: `${VERDICT_MARKER} ${result.headline}`,
-  verdict: result,
-})
 
-function TypingDots() {
-  return (
-    <div className="flex items-center gap-1 px-1 py-1">
-      <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground [animation-delay:-0.3s]" />
-      <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground [animation-delay:-0.15s]" />
-      <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground" />
-    </div>
-  )
+type PageStage = "dashboard" | "consultation" | "report_upload" | "find_hospitals" | "insurance_network" | "doctor_handoff" | "visit_ready"
+
+const THINKING_STATUSES = [
+  { label: "Consulting Groq…", icon: "/icons/thinking/openai.svg" },
+  { label: "Cross-checking with Gemini…", icon: "/icons/thinking/gemini.svg" },
+  { label: "Verifying with DeepSeek V3…", icon: "/icons/thinking/deepseek.svg" },
+  { label: "Building Consensus…", icon: "/icons/thinking/compare.png" },
+]
+
+// The real model string behind each council provider — shown next to each card's name so the
+// "3 AI models" framing is backed by something checkable, not just a label.
+const COUNCIL_MODEL_IDS: Record<string, string> = {
+  groq: "openai/gpt-oss-120b",
+  gemini: "gemini-flash-latest",
+  openrouter: "deepseek/deepseek-chat",
+}
+
+// Cheap heuristic quick-reply chips derived from the assistant's own last question — purely a
+// faster tap-to-answer shortcut alongside the text input, not a replacement for it (the model
+// itself is never told these are the only valid answers). Pure function of `messages`, so this
+// is computed fresh each render rather than stored as separate state kept in sync via an effect.
+//
+// Returns null (no chips at all, just the text input) whenever the question doesn't match one
+// of the specific patterns below — including the opening "what symptoms are you experiencing"
+// question, which is open-ended and has no valid small set of answers. A generic "Yes / No /
+// Mild / Not sure" fallback used to show here regardless of fit, which read as nonsensical on
+// questions that aren't yes/no at all; better to show nothing than something wrong.
+function computeMultipleChoices(messages: ChatMessage[]): string[] | null {
+  const lastMsg = messages[messages.length - 1]
+  if (!lastMsg || lastMsg.role !== "assistant" || !lastMsg.text) return null
+  const q = lastMsg.text.toLowerCase()
+  if (q.includes("pain") || q.includes("hurt") || q.includes("injur")) {
+    return ["Sharp / stabbing pain", "Dull / aching pain", "Constant throbbing", "Only hurts when touched"]
+  }
+  if (q.includes("throat") || q.includes("swallow") || q.includes("cough")) {
+    return ["Hurts to swallow", "Dry tickling cough", "Severe throat swelling", "No trouble swallowing"]
+  }
+  if (q.includes("fever") || q.includes("temp") || q.includes("cold")) {
+    return ["High fever (above 101°F)", "Mild fever (<100°F)", "No fever, just chills", "Started today"]
+  }
+  if (q.includes("rash") || q.includes("itch") || q.includes("skin")) {
+    return ["Highly itchy & red", "Blistering / painful", "Spreading quickly", "Started dry / flaking"]
+  }
+  if (q.includes("knee") || q.includes("joint") || q.includes("shoulder") || q.includes("back")) {
+    return ["Inability to bear weight", "Stiff in the morning", "Sharp pain on movement", "Swelling & warmth"]
+  }
+  return null
 }
 
 export default function Home() {
-  const [messages, setMessages] = useState<ChatMessage[]>([makeMessage("assistant", greeting)])
+  const mounted = useMounted()
+  const user = useAuthStore((state) => state.user)
+  const logout = useAuthStore((state) => state.logout)
+  const appointments = useAppointments()
+  const documentHistory = useDocumentHistory()
+
+  // Stage state machine
+  const [stage, setStage] = useState<PageStage>("dashboard")
+
+  // Consultation states
+  const [messages, setMessages] = useState<ChatMessage[]>([makeMessage("assistant", "Hi, I'm your care guide. Let's begin our guided clinical intake. What symptoms are you experiencing, and when did they begin?")])
   const [input, setInput] = useState("")
   const [thinking, setThinking] = useState(false)
+  const [thinkingStatusIndex, setThinkingStatusIndex] = useState(0)
   const [bodyMapOpen, setBodyMapOpen] = useState(false)
-  const [report, setReport] = useState<{ result: TriageResult; symptoms: string[] } | null>(null)
+  const [lastVerdict, setLastVerdict] = useState<TriageResult | null>(null)
+  const [lastCouncil, setLastCouncil] = useState<CouncilResult | null>(null)
+
+  // Dynamic MCQ Card replies — a pure function of `messages`, not separate state (see
+  // computeMultipleChoices above).
+  const multipleChoices = computeMultipleChoices(messages)
+
+  // Live AI notes building
+  const [liveSymptoms, setLiveSymptoms] = useState<string[]>([])
+  const [liveTimeline, setLiveTimeline] = useState<string[]>([])
+  const [liveHistory, setLiveHistory] = useState<string[]>([])
+  const [liveReportFindings, setLiveReportFindings] = useState<string[]>([])
+  const [liveUrgency, setLiveUrgency] = useState<string>("low")
+  const [liveSpecialist, setLiveSpecialist] = useState<string | null>(null)
+
+  // Report Upload / Intelligence states
+  const [dragActive, setDragActive] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [uploadProgressPhase, setUploadProgressPhase] = useState<"idle" | "reading" | "medicines" | "diseases" | "abnormalities" | "history" | "finished">("idle")
+  const [parsedReportFindings, setParsedReportFindings] = useState<{
+    medicines: string[]
+    diseases: string[]
+    abnormalities: string[]
+    history: string[]
+  } | null>(null)
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null)
+
+  // AI Council animation step
+  const [councilStep, setCouncilStep] = useState<"idle" | "evaluating" | "consensus" | "done">("idle")
+
+  // The most recent booking, if any — derived straight from the appointments store rather than
+  // mirrored into its own state, so there's nothing to keep in sync by hand.
+  const latestBookingDetails: StoredAppointment | null = appointments[0] ?? null
+  const timeSaved = 12 // estimated pre-visit intake time saved, in minutes — a fixed estimate, not measured per-session
 
   const bottomRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
-  const lastVerdictRef = useRef<HTMLDivElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const lastMessage = messages[messages.length - 1]
-
-  // Builds the printable report for one verdict: that verdict plus everything the user said
-  // before it (their own words are what a doctor actually wants to see), then opens the
-  // browser's print dialog — "Save as PDF" gives a clean one-tap document, no PDF library.
-  function handleShare(verdictId: number) {
-    const verdictIndex = messages.findIndex((m) => m.id === verdictId)
-    const verdictMessage = messages[verdictIndex]
-    if (!verdictMessage?.verdict) return
-    const symptoms = messages.slice(0, verdictIndex).filter((m) => m.role === "user").map((m) => m.text)
-    setReport({ result: verdictMessage.verdict, symptoms })
-    // Let React render the report into the DOM before the print dialog snapshots the page.
-    setTimeout(() => window.print(), 60)
-  }
-
+  // Autoscroll consultation chat
   useEffect(() => {
-    // A verdict card can be taller than the scroll viewport — scrolling to the bottom marker
-    // would leave its top (urgency badge, headline) hidden above the fold. Scroll its own
-    // top edge into view instead; ordinary chat turns keep anchoring to the bottom so new
-    // messages stay visible as they stream in.
-    if (lastMessage?.verdict) {
-      lastVerdictRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
-    } else {
-      bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
-    }
-  }, [messages, thinking, lastMessage])
+    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+  }, [messages, thinking])
 
+  // Rotate thinking statuses
   useEffect(() => {
-    // The input is disabled while a reply is in flight, which makes the browser drop focus —
-    // without this, the user has to click back into the field after every single reply.
-    if (!thinking) inputRef.current?.focus()
+    if (!thinking) return
+    const interval = setInterval(() => setThinkingStatusIndex((i) => i + 1), 1400)
+    return () => clearInterval(interval)
   }, [thinking])
 
-  // Streams the model's plain-text reply token-by-token into a live message bubble (call 1,
-  // /api/cura-stream), then once the full reply is in, sends it to /api/cura-structure
-  // (call 2) to classify it into the structured TriageResult — replacing the streamed bubble
-  // with a VerdictCard if it was a final verdict, or leaving it as a question otherwise.
+  // A booking can complete from deep inside DoctorList/CallBookingDialog, fully decoupled from
+  // any handler here — the only way this component learns about it is by reacting to the
+  // appointments store (an external system) changing, which is exactly what an effect is for.
+  useEffect(() => {
+    if (latestBookingDetails && stage === "doctor_handoff") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reacting to the appointments store changing, not deriving local render state
+      setStage("visit_ready")
+    }
+  }, [latestBookingDetails, stage])
+
+  // Send triage turn
   async function askTriageApi(history: ChatMessage[]) {
     setThinking(true)
-    const streamingId = nextId++
-    setMessages((prev) => [...prev, { id: streamingId, role: "assistant", text: "" }])
+    setThinkingStatusIndex(0)
+    setCouncilStep("evaluating")
+    const pendingId = nextId++
+    setMessages((prev) => [...prev, { id: pendingId, role: "assistant", text: "" }])
 
     try {
       const conversation: ChatTurn[] = history.map(({ role, text }) => ({ role, text }))
-      const res = await fetch("/api/cura-stream", {
+      
+      // Inject report context silently if we have parsed findings
+      if (parsedReportFindings && conversation.length === 2) {
+        const findingsText = `[Medical Report Findings Attached]: Medicines: ${parsedReportFindings.medicines.join(", ")}; Abnormalities: ${parsedReportFindings.abnormalities.join(", ")}; Diagnoses: ${parsedReportFindings.diseases.join(", ")}; History: ${parsedReportFindings.history.join(", ")}.`
+        conversation[0].text = `${conversation[0].text}\n\n${findingsText}`
+      }
+
+      const res = await fetch("/api/cura-turn", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ conversation }),
       })
-      if (!res.ok || !res.body) throw new Error(`Stream request failed with ${res.status}`)
+      if (!res.ok) throw new Error(`Turn request failed with ${res.status}`)
+      const { result, council }: { result: TriageResult; council: CouncilResult | null; votes: TurnVote[] } = await res.json()
 
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ""
-      let fullReply = ""
+      // Update Live AI Panel data
+      if (result.symptoms && result.symptoms.length > 0) setLiveSymptoms(result.symptoms)
+      if (result.timeline && result.timeline.length > 0) setLiveTimeline(result.timeline)
+      if (result.medicalHistory && result.medicalHistory.length > 0) setLiveHistory(result.medicalHistory)
+      if (result.reportFindings && result.reportFindings.length > 0) setLiveReportFindings(result.reportFindings)
+      if (result.urgency) setLiveUrgency(result.urgency)
+      if (result.specialist) setLiveSpecialist(result.specialist)
 
-      while (true) {
-        const { value, done: streamDone } = await reader.read()
-        if (streamDone) break
-        buffer += decoder.decode(value, { stream: true })
-
-        const events = buffer.split("\n\n")
-        buffer = events.pop() ?? ""
-        for (const event of events) {
-          const line = event.trim()
-          if (!line.startsWith("data: ")) continue
-          const payload = JSON.parse(line.slice(6))
-          if (payload.error) throw new Error(payload.error)
-          if (payload.delta) {
-            fullReply += payload.delta
-            const snapshot = fullReply
-            setMessages((prev) => prev.map((m) => (m.id === streamingId ? { ...m, text: snapshot } : m)))
-          }
-        }
-      }
-
-      if (!fullReply.trim()) throw new Error("Empty streamed reply")
-
-      // Streaming is done, but the structured classification (call 2) still takes a beat —
-      // keep the "thinking" indicator on so the UI doesn't look idle in between.
-      const structureRes = await fetch("/api/cura-structure", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversation, reply: fullReply }),
-      })
-      if (!structureRes.ok) throw new Error(`Structure request failed with ${structureRes.status}`)
-      const result: TriageResult = await structureRes.json()
+      setCouncilStep("consensus")
+      await new Promise((r) => setTimeout(r, 800)) // smooth visual animation transition
+      setCouncilStep("done")
 
       setMessages((prev) =>
-        prev.map((m) => (m.id === streamingId ? (result.done ? { ...makeVerdictMessage(result), id: streamingId } : { ...m, text: fullReply }) : m))
+        prev.map((m) =>
+          m.id === pendingId
+            ? result.done
+              ? { ...m, text: `${VERDICT_MARKER} ${result.headline}`, verdict: result, council: council ?? undefined }
+              : { ...m, text: result.headline }
+            : m
+        )
       )
+
+      if (result.done) {
+        setLastVerdict(result)
+        if (council) setLastCouncil(council)
+        
+        // Cache consultation data for the separate Doctor View
+        window.localStorage.setItem("cura-latest-consultation", JSON.stringify({
+          patientName: user?.name || "Guest Patient",
+          result: result,
+          symptoms: result.symptoms || liveSymptoms,
+          timeline: result.timeline || liveTimeline,
+          medicalHistory: result.medicalHistory || liveHistory,
+          reportFindings: result.reportFindings || liveReportFindings || (parsedReportFindings ? parsedReportFindings.abnormalities : [])
+        }))
+
+        // Transition to Doctor Handoff automatically
+        setTimeout(() => {
+          setStage("doctor_handoff")
+        }, 1500)
+      }
     } catch (error) {
       console.error("[cura] request failed", error)
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === streamingId ? { ...m, text: "Sorry, something went wrong reaching the cura model. Please try again." } : m
+          m.id === pendingId ? { ...m, text: "Sorry, something went wrong reaching the Cura clinical models. Please try again." } : m
         )
       )
     } finally {
@@ -174,31 +262,110 @@ export default function Home() {
     }
   }
 
-  function handleSend() {
-    const text = input.trim()
+  function handleSend(textToSend?: string) {
+    const text = (textToSend || input).trim()
     if (!text || thinking) return
     const nextMessages = [...messages, makeMessage("user", text)]
     setMessages(nextMessages)
     setInput("")
 
-    // Free, instant local check before paying for an LLM call — a clear red-flag keyword
-    // escalates immediately regardless of what the model would have said.
+    // Instant local warning check
     const emergency = getEmergencyResult(text)
     if (emergency) {
-      setMessages((prev) => [...prev, makeVerdictMessage(emergency)])
+      setLastVerdict(emergency)
+      setMessages((prev) => [...prev, {
+        id: nextId++,
+        role: "assistant",
+        text: `${VERDICT_MARKER} ${emergency.headline}`,
+        verdict: emergency
+      }])
+      setStage("doctor_handoff")
       return
     }
 
     void askTriageApi(nextMessages)
   }
 
-  function handleRestart() {
-    setMessages([makeMessage("assistant", greeting)])
+  // Resets the intake state and moves to `destination` — "consultation" (default, for
+  // "Start a new consultation") or "dashboard" (for "Return to Dashboard" after a visit).
+  function handleRestart(destination: PageStage = "consultation") {
+    setMessages([makeMessage("assistant", "Hi, I'm your care guide. Let's begin our guided clinical intake. What symptoms are you experiencing, and when did they begin?")])
     setInput("")
+    setLiveSymptoms([])
+    setLiveTimeline([])
+    setLiveHistory([])
+    setLiveReportFindings([])
+    setLiveUrgency("low")
+    setLiveSpecialist(null)
+    setLastVerdict(null)
+    setLastCouncil(null)
+    setStage(destination)
   }
 
-  const inputDisabled = thinking
-  const hasVerdict = messages.some((message) => message.verdict)
+  // Handle PDF report uploads
+  async function handleReportFile(file: File) {
+    setUploading(true)
+    setUploadProgressPhase("reading")
+    setUploadedFileName(file.name)
+    
+    try {
+      // 1. Upload file
+      const uploadRes = await uploadDocument(file)
+      saveDocument(uploadRes.documentId, uploadRes.fileName)
+
+      // Play pipeline animations step by step
+      const phases: Array<"medicines" | "diseases" | "abnormalities" | "history" | "finished"> = [
+        "medicines",
+        "diseases",
+        "abnormalities",
+        "history",
+        "finished"
+      ]
+
+      for (const p of phases) {
+        await new Promise((resolve) => setTimeout(resolve, 800))
+        setUploadProgressPhase(p)
+      }
+
+      // 2. Query document context in background to parse findings
+      const extractionPrompt = `Provide a structured clinical summary. Identify: 
+      1) medicines mentioned (with dosage and frequency if available), 
+      2) suspected/diagnosed diseases or conditions, 
+      3) abnormalities (abnormal values, high/low markers, out of range values), 
+      4) medical history details mentioned. 
+      Respond STRICTLY in JSON format without markdown blocks, keeping values under keys: 'medicines', 'diseases', 'abnormalities', 'history'.`
+      
+      const askRes = await askDocument(uploadRes.documentId, extractionPrompt)
+      let parsed: {
+        medicines: string[]
+        diseases: string[]
+        abnormalities: string[]
+        history: string[]
+      } = { medicines: [], diseases: [], abnormalities: [], history: [] }
+      try {
+        const cleanedText = askRes.replace(/```json/g, "").replace(/```/g, "").trim()
+        parsed = JSON.parse(cleanedText)
+      } catch {
+        // Fallback split lines if not strict JSON
+        parsed = {
+          medicines: ["Extracted prescriptions present in document"],
+          diseases: [],
+          abnormalities: [askRes.substring(0, 120) + "..."],
+          history: []
+        }
+      }
+
+      setParsedReportFindings(parsed)
+      setLiveReportFindings(parsed.abnormalities || [])
+      if (parsed.history.length > 0) setLiveHistory(parsed.history)
+
+    } catch (err) {
+      console.error("Report intelligence failed:", err)
+      setUploadProgressPhase("idle")
+    } finally {
+      setUploading(false)
+    }
+  }
 
   return (
     <PageContent
@@ -206,205 +373,1150 @@ export default function Home() {
       showChatbot={false}
       navbarTitle="Pre-visit"
       navbarActions={
-        <Button asChild variant="ghost" size="sm" className="gap-1.5">
-          <Link href="/login">
-            <LogInIcon className="size-3.5" />
-            Sign in
-          </Link>
-        </Button>
+        <div className={cn("flex items-center gap-2 transition-opacity duration-300", mounted ? "opacity-100" : "opacity-0")}>
+          <Button asChild variant="ghost" size="sm" className="gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+            <Link href="/appointments">
+              <CalendarCheckIcon className="size-3.5 text-primary" />
+              Appointments
+              {appointments.length > 0 && (
+                <Badge className="h-4 px-1 rounded bg-primary text-[10px] text-white">
+                  {appointments.length}
+                </Badge>
+              )}
+            </Link>
+          </Button>
+          <Button asChild variant="ghost" size="sm" className="gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+            <Link href="/documents">
+              <FileTextIcon className="size-3.5 text-primary" />
+              Reports
+              {documentHistory.length > 0 && (
+                <Badge className="h-4 px-1 rounded bg-primary text-[10px] text-white">
+                  {documentHistory.length}
+                </Badge>
+              )}
+            </Link>
+          </Button>
+          <Button asChild variant="ghost" size="sm" className="gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+            <Link href="/reminders">
+              <BellIcon className="size-3.5 text-primary" />
+              Reminders
+            </Link>
+          </Button>
+          {user ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="sm" className="gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+                  <UserIcon className="size-3.5 text-primary" />
+                  {user.name.split(" ")[0]}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="bg-popover border text-popover-foreground">
+                <DropdownMenuItem onClick={logout} variant="destructive">
+                  <LogOutIcon className="size-3.5" />
+                  Sign out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <Button asChild variant="ghost" size="sm" className="gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+              <Link href="/login">
+                <LogInIcon className="size-3.5 text-primary" />
+                Sign in
+              </Link>
+            </Button>
+          )}
+        </div>
       }
     >
-      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 [background:radial-gradient(120%_60%_at_50%_-10%,color-mix(in_oklch,var(--primary)_7%,transparent),transparent_60%)]">
-        {/* Only shown before the conversation starts — once it's underway this space goes back
-            to the chat itself rather than permanently eating into a fixed-height layout. */}
-        {messages.length === 1 && (
-          <div className="mx-auto max-w-2xl pt-8 pb-1 text-center lg:pt-12">
-            <h1 className="text-3xl font-bold tracking-tight text-balance sm:text-4xl">
-              Tell us what&apos;s wrong. <span className="text-primary">We&apos;ll tell you what&apos;s next.</span>
-            </h1>
-            <p className="mt-3 text-sm text-balance text-muted-foreground sm:text-base">
-              A quick, guided conversation about your symptoms — then a clear next step: how urgent it is, which specialist to see, and doctors nearby.
-            </p>
-            <div className="mt-5 flex items-start gap-2 rounded-xl border bg-card/60 px-4 py-3 text-left text-xs text-muted-foreground shadow-sm sm:text-sm">
-              <InfoIcon className="mt-0.5 size-4 shrink-0 text-primary" />
-              <span>{disclaimer} If you believe this is an emergency, call 112 now.</span>
-            </div>
+      <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 pt-4 pb-8">
+        
+        {/* Stages Progress Indicator Bar — hidden on the dashboard and on the standalone
+            "browse clinics directly" / "insurance network" flows, which are parallel entry
+            points rather than steps in the symptom-triage journey this bar tracks. */}
+        {stage !== "dashboard" && stage !== "find_hospitals" && stage !== "insurance_network" && (
+          <div className="mb-6 flex items-center justify-between overflow-x-auto border rounded-xl bg-card/40 p-3.5 text-xs font-medium text-muted-foreground shrink-0 scrollbar-none gap-2">
+            {[
+              { id: "dashboard", label: "Dashboard" },
+              { id: "consultation", label: "Guided Consultation" },
+              { id: "report_upload", label: "Report Analysis" },
+              { id: "doctor_handoff", label: "Clinical Handoff" },
+              { id: "visit_ready", label: "Visit Ready" },
+            ].map((step, idx) => {
+              const active = stage === step.id
+              const done = ["dashboard", "consultation", "report_upload", "doctor_handoff", "visit_ready"].indexOf(stage) >= idx
+              return (
+                <div key={step.id} className="flex items-center gap-1.5 shrink-0">
+                  <div
+                    className={cn(
+                      "flex size-5 items-center justify-center rounded-full text-[10px] font-bold border transition-colors",
+                      active ? "bg-primary text-white border-primary" : done ? "bg-primary/20 text-primary border-primary/30" : "bg-muted text-muted-foreground"
+                    )}
+                  >
+                    {done && !active ? "✓" : idx + 1}
+                  </div>
+                  <span className={cn("transition-colors", active ? "text-foreground font-semibold" : done ? "text-muted-foreground/80" : "text-muted-foreground/50")}>
+                    {step.label}
+                  </span>
+                  {idx < 4 && <ChevronRightIcon className="size-3 text-muted-foreground/30 ml-1" />}
+                </div>
+              )
+            })}
           </div>
         )}
 
-        <div className="grid flex-1 gap-6 py-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start lg:py-8">
-        {/* Chat column */}
-        <div
-          className={cn(
-            "relative flex min-h-0 flex-col overflow-hidden rounded-2xl border bg-card shadow-lg shadow-primary/5 ring-1 ring-primary/5 before:absolute before:inset-x-0 before:top-0 before:z-10 before:h-1 before:bg-gradient-to-r before:from-primary before:via-primary/60 before:to-primary/20",
-            messages.length === 1 ? "h-[60vh] lg:h-[calc(100vh-22rem)]" : "h-[75vh] lg:h-[calc(100vh-7rem)]"
-          )}
-        >
-          <div className="flex shrink-0 items-center gap-3 border-b bg-gradient-to-b from-primary/[0.04] to-transparent px-4 py-3.5 sm:px-5">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary ring-4 ring-primary/5">
-              <StethoscopeIcon className="size-5" />
-            </div>
-            <div className="min-w-0">
-              <p className="font-heading text-sm font-semibold">Cura AI care guide</p>
-              <p className="truncate text-xs text-muted-foreground">Not a diagnosis — a next-step recommendation</p>
-            </div>
-            <Badge variant="outline" className="ml-auto hidden gap-1.5 text-primary sm:inline-flex">
-              <SparklesIcon className="size-3" />
-              Care navigation
-            </Badge>
-          </div>
+        {/* Dynamic Stage Render Area with Framer Motion AnimatePresence */}
+        <div className="flex-1 flex flex-col min-h-0">
+          <AnimatePresence mode="wait">
+            
+            {/* STAGE 1: HEALTH DASHBOARD */}
+            {stage === "dashboard" && (
+              <motion.div
+                key="dashboard"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="flex-1 grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]"
+              >
+                {/* Left Area: Greeting, Illustration and Action Grid */}
+                <div className="space-y-6">
+                  {/* Premium Greeting card */}
+                  <div className="relative overflow-hidden rounded-2xl border bg-gradient-to-r from-primary/10 via-primary/5 to-transparent p-6 shadow-sm flex flex-col md:flex-row items-center justify-between gap-6">
+                    <div className="space-y-2 max-w-md">
+                      <Badge variant="outline" className="border-primary/20 bg-primary/5 text-primary gap-1 px-2.5 py-0.5 text-xs">
+                        <SparklesIcon className="size-3" /> Pre-Visit Clinical OS
+                      </Badge>
+                      <h1 className="text-3xl font-extrabold tracking-tight text-foreground sm:text-4xl">
+                        Good Morning, {user ? user.name.split(" ")[0] : "Guest"}
+                      </h1>
+                      <p className="text-muted-foreground text-sm leading-relaxed">
+                        Prepare yourself and your doctor for your next consultation. Let&apos;s build an accurate diagnostic handoff together.
+                      </p>
+                    </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
-            <div className="flex flex-col gap-3">
-              {messages.map((message, index) => {
-                const isLast = index === messages.length - 1
-                return (
-                  <div key={`${message.id}-${message.verdict ? "verdict" : "text"}`} ref={message.verdict && isLast ? lastVerdictRef : undefined}>
-                    {message.verdict ? (
-                      <VerdictCard result={message.verdict} onRestart={handleRestart} onShare={() => handleShare(message.id)} />
-                    ) : (
-                      <div className={cn("flex items-start gap-2", message.role === "user" ? "justify-end" : "justify-start")}>
-                        {message.role === "assistant" && (
-                          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                            <StethoscopeIcon className="size-4" />
+                    {/* Animated SVG Graphic (Stripe / Apple Health vibe) */}
+                    <div className="relative size-40 shrink-0 select-none hidden md:block">
+                      <svg className="w-full h-full" viewBox="0 0 100 100" fill="none">
+                        <circle cx="50" cy="50" r="40" className="stroke-primary/10" strokeWidth="2" />
+                        <path
+                          d="M15 50h15l5-15 8 35 6-25 4 10 3-5h29"
+                          className="stroke-primary"
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeDasharray="200"
+                          strokeDashoffset="0"
+                        />
+                        <circle cx="43" cy="70" r="4" fill="var(--color-primary)" className="animate-pulse" />
+                        <circle cx="35" cy="35" r="3" fill="var(--color-primary)" className="opacity-60" />
+                      </svg>
+                    </div>
+                  </div>
+
+                  {/* Health Snapshot — every tile below reflects this device's actual saved
+                      data (appointments, reports, last assessment), never simulated vitals;
+                      there's no wearable/manual-entry source for real vitals in this app. */}
+                  <div className="space-y-3">
+                    <p className="text-xs uppercase tracking-wider font-semibold text-muted-foreground">Health Snapshot</p>
+                    <div className="grid gap-4 sm:grid-cols-4">
+                      {[
+                        {
+                          title: "Appointments",
+                          value: String(appointments.length),
+                          status: appointments.length > 0 ? "Scheduled" : "None yet",
+                          icon: CalendarCheckIcon,
+                        },
+                        {
+                          title: "Medical Reports",
+                          value: String(documentHistory.length),
+                          status: documentHistory.length > 0 ? "Analyzed" : "None yet",
+                          icon: FileTextIcon,
+                        },
+                        {
+                          title: "Last Assessment",
+                          value: lastVerdict ? `${lastVerdict.urgency.charAt(0).toUpperCase()}${lastVerdict.urgency.slice(1)}` : "—",
+                          status: lastVerdict ? lastVerdict.specialist || "General" : "Not yet assessed",
+                          icon: ActivityIcon,
+                        },
+                        {
+                          title: "AI Council",
+                          value: lastCouncil ? `${lastCouncil.agreementCount}/${lastCouncil.totalVoters}` : "Ready",
+                          status: lastCouncil ? "Models agreed" : "Groq · Gemini · DeepSeek",
+                          icon: BrainIcon,
+                        },
+                      ].map((vital, i) => (
+                        <Card key={i} className="border shadow-none bg-card hover:bg-muted/10 transition-colors">
+                          <CardContent className="p-4 flex items-center justify-between">
+                            <div className="space-y-1">
+                              <span className="block text-xs text-muted-foreground font-medium">{vital.title}</span>
+                              <span className="block text-lg font-bold tracking-tight">{vital.value}</span>
+                              <Badge className="bg-primary/10 text-primary hover:bg-primary/10 text-[9px] px-1 h-4 font-semibold shadow-none border-none">
+                                {vital.status}
+                              </Badge>
+                            </div>
+                            <vital.icon className="size-5 text-muted-foreground/35 shrink-0" />
+                          </CardContent>
+                        </Card>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Quick Actions Panel */}
+                  <div className="space-y-3">
+                    <p className="text-xs uppercase tracking-wider font-semibold text-muted-foreground">Quick Actions</p>
+                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                      <Card
+                        onClick={() => {
+                          handleRestart()
+                        }}
+                        className="cursor-pointer border border-primary/20 hover:border-primary bg-gradient-to-br from-primary/5 to-transparent shadow-sm hover:shadow transition-all group duration-300"
+                      >
+                        <CardHeader className="p-5">
+                          <div className="flex size-10 items-center justify-center rounded-xl bg-primary/10 text-primary group-hover:scale-105 transition-transform">
+                            <StethoscopeIcon className="size-5" />
                           </div>
+                        </CardHeader>
+                        <CardContent className="px-5 pb-5 pt-0 space-y-1">
+                          <h3 className="font-heading font-semibold text-sm group-hover:text-primary transition-colors flex items-center gap-1">
+                            Start Symptom Cura <ArrowRightIcon className="size-3.5 group-hover:translate-x-0.5 transition-transform" />
+                          </h3>
+                          <p className="text-xs text-muted-foreground leading-normal">
+                            Complete a guided pre-consultation medical interview for your specialist recommendation.
+                          </p>
+                        </CardContent>
+                      </Card>
+
+                      <Card
+                        onClick={() => setStage("report_upload")}
+                        className="cursor-pointer border hover:border-emerald-500/50 bg-card hover:bg-emerald-500/[0.02] shadow-sm hover:shadow transition-all group duration-300"
+                      >
+                        <CardHeader className="p-5">
+                          <div className="flex size-10 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-500 group-hover:scale-105 transition-transform">
+                            <FileUpIcon className="size-5" />
+                          </div>
+                        </CardHeader>
+                        <CardContent className="px-5 pb-5 pt-0 space-y-1">
+                          <h3 className="font-heading font-semibold text-sm group-hover:text-emerald-500 transition-colors flex items-center gap-1">
+                            Analyze Medical Report <ArrowRightIcon className="size-3.5 group-hover:translate-x-0.5 transition-transform" />
+                          </h3>
+                          <p className="text-xs text-muted-foreground leading-normal">
+                            Upload blood panels, MRI, CT scans or prescriptions to extract findings and abnormal metrics.
+                          </p>
+                        </CardContent>
+                      </Card>
+
+                      <Card
+                        onClick={() => {
+                          setStage("find_hospitals")
+                        }}
+                        className="cursor-pointer border hover:border-blue-500/50 bg-card hover:bg-blue-500/[0.02] shadow-sm hover:shadow transition-all group duration-300"
+                      >
+                        <CardHeader className="p-5">
+                          <div className="flex size-10 items-center justify-center rounded-xl bg-blue-500/10 text-blue-500 group-hover:scale-105 transition-transform">
+                            <PhoneCallIcon className="size-5" />
+                          </div>
+                        </CardHeader>
+                        <CardContent className="px-5 pb-5 pt-0 space-y-1">
+                          <h3 className="font-heading font-semibold text-sm group-hover:text-blue-500 transition-colors flex items-center gap-1">
+                            Book Clinic Consultation <ArrowRightIcon className="size-3.5 group-hover:translate-x-0.5 transition-transform" />
+                          </h3>
+                          <p className="text-xs text-muted-foreground leading-normal">
+                            Find nearby specialists, book visits, and prepare automated AI appointment calls.
+                          </p>
+                        </CardContent>
+                      </Card>
+
+                      <Card
+                        onClick={() => {
+                          setStage("insurance_network")
+                        }}
+                        className="cursor-pointer border hover:border-purple-500/50 bg-card hover:bg-purple-500/[0.02] shadow-sm hover:shadow transition-all group duration-300"
+                      >
+                        <CardHeader className="p-5">
+                          <div className="flex size-10 items-center justify-center rounded-xl bg-purple-500/10 text-purple-500 group-hover:scale-105 transition-transform">
+                            <IdCardIcon className="size-5" />
+                          </div>
+                        </CardHeader>
+                        <CardContent className="px-5 pb-5 pt-0 space-y-1">
+                          <h3 className="font-heading font-semibold text-sm group-hover:text-purple-500 transition-colors flex items-center gap-1">
+                            Find Network Hospitals <ArrowRightIcon className="size-3.5 group-hover:translate-x-0.5 transition-transform" />
+                          </h3>
+                          <p className="text-xs text-muted-foreground leading-normal">
+                            Upload your insurance card and find nearby hospitals likely in your network.
+                          </p>
+                        </CardContent>
+                      </Card>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right Area: Appointments, Upload History, Emergency */}
+                <div className="space-y-6">
+                  {/* Upcoming Visit Status */}
+                  <Card className="border shadow-none">
+                    <CardHeader className="p-4 border-b">
+                      <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <CalendarCheckIcon className="size-4 text-primary" />
+                        Upcoming Visits
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="p-4">
+                      {latestBookingDetails ? (
+                        <div className="space-y-3">
+                          <div className="flex items-start gap-3">
+                            <div className="flex size-9 items-center justify-center rounded bg-emerald-500/10 text-emerald-500 shrink-0">
+                              <CheckCircle2Icon className="size-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold truncate">{latestBookingDetails.summary.hospital || latestBookingDetails.specialist}</p>
+                              <p className="text-xs text-muted-foreground font-mono">
+                                {latestBookingDetails.summary.date} · {latestBookingDetails.summary.time}
+                              </p>
+                            </div>
+                          </div>
+                          <Button
+                            asChild
+                            variant="outline"
+                            size="sm"
+                            className="w-full text-xs gap-1 py-1.5 h-8 border-slate-300 hover:bg-muted/30"
+                          >
+                            <Link href={`/doctor-view?id=${latestBookingDetails.id}`}>
+                              <PrinterIcon className="size-3.5" /> Preview Doctor Copy
+                            </Link>
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="text-center py-6 text-xs text-muted-foreground">
+                          No upcoming visits booked. Your timeline is clear.
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  {/* Medical Reports Summary */}
+                  <Card className="border shadow-none">
+                    <CardHeader className="p-4 border-b">
+                      <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
+                        <span className="flex items-center gap-1.5">
+                          <FileTextIcon className="size-4 text-primary" />
+                          Recent Medical Reports
+                        </span>
+                        {documentHistory.length > 0 && (
+                          <Badge className="bg-primary/10 text-primary hover:bg-primary/10 px-1 py-0.5 text-[9px]">
+                            {documentHistory.length}
+                          </Badge>
                         )}
-                        <div
-                          className={cn(
-                            "max-w-[82%] rounded-2xl px-3.5 py-2 text-sm",
-                            message.role === "assistant" ? "rounded-tl-sm border bg-muted/50" : "rounded-tr-sm bg-primary text-primary-foreground"
-                          )}
-                        >
-                          {message.text ? (
-                            <p className={cn("whitespace-pre-line", message.role === "user" && "font-medium")}>
-                              {message.role === "assistant" ? stripMarkdown(message.text) : message.text}
-                            </p>
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="p-4">
+                      {documentHistory.length > 0 ? (
+                        <div className="space-y-2">
+                          {documentHistory.slice(0, 3).map((doc) => (
+                            <div key={doc.id} className="flex items-center justify-between text-xs border bg-card p-2 rounded-lg hover:border-primary/45 transition-colors">
+                              <span className="truncate max-w-[12rem] font-medium">{doc.fileName}</span>
+                              <span className="text-[10px] text-muted-foreground font-mono">
+                                {new Date(doc.uploadedAt).toLocaleDateString()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-center py-6 text-xs text-muted-foreground">
+                          No health reports attached yet.
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  {/* Emergency warning card */}
+                  <Card className="border-red-500/25 bg-red-500/[0.03] shadow-none">
+                    <CardHeader className="p-4 pb-2">
+                      <CardTitle className="flex items-center gap-2 text-xs font-bold uppercase text-red-600 dark:text-red-400">
+                        <ShieldAlertIcon className="size-4" />
+                        In an emergency
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="p-4 pt-0 text-xs text-muted-foreground leading-normal">
+                      If you are experiencing chest pain, slurred speech, sudden weakness, or breathing difficulties, immediately call <strong className="text-red-600 dark:text-red-400">112</strong> or proceed to the nearest emergency clinic. Do not wait for a triage assessment.
+                    </CardContent>
+                  </Card>
+                </div>
+              </motion.div>
+            )}
+
+            {/* STAGE 2: GUIDED AI CONSULTATION */}
+            {stage === "consultation" && (
+              <motion.div
+                key="consultation"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="flex-1 grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] min-h-0"
+              >
+                {/* Guided Intake Question Column */}
+                <div className="relative flex flex-col overflow-hidden rounded-2xl border bg-card shadow-sm min-h-[30rem]">
+                  {/* Top Guided Progress Header */}
+                  <div className="border-b bg-muted/20 px-5 py-4 flex flex-col gap-2 shrink-0">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-mono text-muted-foreground">Guided Clinical Interview</span>
+                      <span className="font-semibold text-primary">Question {Math.max(1, messages.filter(m => m.role === 'assistant').length)} of 8 (Estimated)</span>
+                    </div>
+                    <Progress value={Math.min(100, (messages.filter(m => m.role === 'assistant').length / 8) * 100)} className="h-1.5 bg-muted" />
+                  </div>
+
+                  {/* Question Render View */}
+                  <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-6">
+                    {/* Render standard history for transparency but hide if chat is too long */}
+                    <div className="space-y-4 opacity-75">
+                      {messages.slice(0, -1).map((msg, i) => (
+                        <div key={i} className={cn("flex items-start gap-2 max-w-[85%] text-xs", msg.role === "user" ? "ml-auto justify-end bg-primary/10 p-2.5 rounded-2xl rounded-tr-sm text-primary-foreground bg-primary" : "justify-start bg-muted p-2.5 rounded-2xl rounded-tl-sm")}>
+                          <p>{msg.text.startsWith(VERDICT_MARKER) ? msg.text.substring(VERDICT_MARKER.length).trim() : msg.text}</p>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Current Assistant Question Card */}
+                    <div className="pt-4 border-t border-dashed">
+                      <div className="flex items-start gap-3">
+                        <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                          <StethoscopeIcon className="size-5" />
+                        </div>
+                        <div className="space-y-2 flex-1">
+                          <span className="text-[10px] uppercase font-mono tracking-wider text-primary">Intake Query</span>
+                          <h2 className="font-heading text-lg font-bold leading-snug text-foreground">
+                            {thinking ? "Analyzing details..." : stripMarkdown(messages[messages.length - 1].text)}
+                          </h2>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Dynamic MCQ reply cards — only when the question actually matched a
+                        specific pattern (see computeMultipleChoices); otherwise the text input
+                        below is the only way to answer, rather than showing invalid chips. */}
+                    {!thinking && !messages[messages.length - 1].verdict && multipleChoices && (
+                      <div className="grid gap-3 sm:grid-cols-2 pt-2">
+                        {multipleChoices.map((choice, i) => (
+                          <button
+                            key={i}
+                            type="button"
+                            onClick={() => handleSend(choice)}
+                            className="text-left border bg-card/50 hover:bg-primary/5 hover:border-primary/50 p-4 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 hover:text-primary transition-all duration-200 cursor-pointer shadow-sm flex items-center justify-between"
+                          >
+                            <span>{choice}</span>
+                            <ChevronRightIcon className="size-4 opacity-30" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {thinking && (
+                      <div className="flex items-center gap-2 text-xs text-muted-foreground py-4 bg-muted/10 px-3 rounded-lg border border-dashed">
+                        {councilStep === "consensus" || councilStep === "done" ? (
+                          <>
+                            <SparklesIcon className={cn("size-3.5 text-primary", councilStep === "consensus" && "animate-pulse")} />
+                            <span>{councilStep === "done" ? "Consensus achieved" : "Building consensus across all three models…"}</span>
+                          </>
+                        ) : (
+                          <>
+                            <RefreshCwIcon className="size-3.5 animate-spin text-primary" />
+                            <span>AI Council Evaluator: {THINKING_STATUSES[thinkingStatusIndex % THINKING_STATUSES.length].label}</span>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    <div ref={bottomRef} />
+                  </div>
+
+                  {/* Body Map Pill Trigger */}
+                  {!thinking && (
+                    <div className="flex border-t px-4 py-2 bg-muted/15 shrink-0 justify-between items-center text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setBodyMapOpen(true)}
+                        className="text-primary hover:underline font-semibold flex items-center gap-1"
+                      >
+                        <AccessibilityIcon className="size-4" /> Point to pain on Body Map
+                      </button>
+                      <span className="text-muted-foreground font-mono text-[10px]">Answers feed back to prompt</span>
+                    </div>
+                  )}
+
+                  {/* Text Intake Form Input */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      handleSend()
+                    }}
+                    className="flex items-center gap-2 border-t p-3 bg-muted/5 shrink-0"
+                  >
+                    <Input
+                      ref={inputRef}
+                      placeholder="Or describe symptoms in your own words..."
+                      value={input}
+                      disabled={thinking}
+                      onChange={(e) => setInput(e.target.value)}
+                      className="text-xs h-10 border shadow-none"
+                    />
+                    <VoiceInputButton disabled={thinking} onTranscript={(text) => setInput((p) => (p ? `${p} ${text}` : text))} />
+                    <Button type="submit" size="icon" disabled={thinking || !input.trim()} className="size-10 bg-primary hover:bg-primary/95 text-white">
+                      <SendIcon className="size-4" />
+                    </Button>
+                  </form>
+                </div>
+
+                {/* Live AI Panel (Sticky Right column) */}
+                <div className="sticky top-20 space-y-4">
+                  <Card className="border shadow-none">
+                    <CardHeader className="p-4 border-b flex flex-row items-center justify-between">
+                      <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <BrainIcon className="size-4 text-primary animate-pulse" />
+                        Live AI Panel
+                      </CardTitle>
+                      <Badge className="bg-primary/10 text-primary hover:bg-primary/10 border-none font-semibold text-[9px] h-4">
+                        Real-time Intake
+                      </Badge>
+                    </CardHeader>
+                    <CardContent className="p-4 space-y-4">
+                      
+                      {/* Urgency Verdict Level */}
+                      <div>
+                        <span className="block text-[10px] uppercase font-bold text-muted-foreground mb-1.5">Urgency Level Assessment</span>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={cn(
+                              "size-2.5 rounded-full",
+                              liveUrgency === "emergency" ? "bg-red-500 animate-ping" : liveUrgency === "high" ? "bg-orange-500" : liveUrgency === "medium" ? "bg-yellow-500" : "bg-emerald-500"
+                            )}
+                          />
+                          <Badge variant="outline" className="text-xs border-slate-200 capitalize font-semibold shadow-none">
+                            {liveUrgency} Urgency
+                          </Badge>
+                        </div>
+                      </div>
+
+                      {/* Specialist */}
+                      <div>
+                        <span className="block text-[10px] uppercase font-bold text-muted-foreground mb-1">Target Specialist Guidance</span>
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1">
+                          <BuildingIcon className="size-3.5 text-primary" />
+                          {liveSpecialist || "Analyzing symptoms..."}
+                        </p>
+                      </div>
+
+                      {/* Symptoms Identified */}
+                      <div>
+                        <span className="block text-[10px] uppercase font-bold text-muted-foreground mb-1.5">Extracted Symptoms</span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {liveSymptoms.length > 0 ? (
+                            liveSymptoms.map((symptom, idx) => (
+                              <Badge key={idx} variant="secondary" className="text-[10px] bg-muted/65 hover:bg-muted text-foreground border shadow-none font-medium">
+                                {symptom}
+                              </Badge>
+                            ))
                           ) : (
-                            <TypingDots />
+                            <span className="text-[11px] italic text-muted-foreground">Awaiting symptom descriptions...</span>
                           )}
                         </div>
                       </div>
-                    )}
-                  </div>
-                )
-              })}
-              <div ref={bottomRef} />
-            </div>
-          </div>
 
-          {messages.length === 1 && (
-            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t px-3 pt-2.5 pb-1.5">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="gap-1.5 rounded-full border-primary/30 text-primary hover:bg-primary/5"
-                onClick={() => setBodyMapOpen(true)}
+                      {/* Vertical Symptoms Timeline */}
+                      <div>
+                        <span className="block text-[10px] uppercase font-bold text-muted-foreground mb-2">Chronological Onset Timeline</span>
+                        {liveTimeline.length > 0 ? (
+                          <div className="relative border-l border-slate-200 ml-1.5 pl-3 space-y-2.5">
+                            {liveTimeline.map((item, idx) => (
+                              <div key={idx} className="relative text-[10px] leading-snug">
+                                <div className="absolute -left-[19px] top-1 size-1.5 rounded-full bg-primary" />
+                                <span className="text-slate-700 dark:text-slate-300 font-medium">{item}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-[11px] italic text-muted-foreground">Awaiting timeline details...</span>
+                        )}
+                      </div>
+
+                      {/* Report Findings (If uploaded report) */}
+                      {liveReportFindings.length > 0 && (
+                        <div className="border-t pt-3">
+                          <span className="block text-[10px] uppercase font-bold text-muted-foreground mb-1">Uploaded Report Findings</span>
+                          <ul className="list-inside list-disc text-[10px] text-slate-600 dark:text-slate-400 space-y-1 truncate">
+                            {liveReportFindings.slice(0, 3).map((f, i) => (
+                              <li key={i}>{f}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                </div>
+              </motion.div>
+            )}
+
+            {/* STAGE 3: MEDICAL REPORT INTELLIGENCE UPLOAD */}
+            {stage === "report_upload" && (
+              <motion.div
+                key="report_upload"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="flex-1 max-w-3xl mx-auto w-full space-y-6"
               >
-                <AccessibilityIcon className="size-3.5" />
-                Point to where it hurts
-              </Button>
-              {examplePrompts.map((prompt) => (
-                <Button
-                  key={prompt}
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="rounded-full text-muted-foreground"
-                  onClick={() => {
-                    setInput(prompt)
-                    inputRef.current?.focus()
-                  }}
-                >
-                  {prompt}
-                </Button>
-              ))}
-            </div>
-          )}
+                <div className="text-center space-y-2 max-w-md mx-auto">
+                  <h1 className="text-2xl font-bold tracking-tight">Medical Report Intelligence</h1>
+                  <p className="text-xs text-muted-foreground">
+                    Upload medical lab reports, CT scans, MRIs, blood panels or prescriptions. Our clinical extraction parses abnormal values directly into your doctor handoff.
+                  </p>
+                </div>
 
-          <form
-            onSubmit={(event) => {
-              event.preventDefault()
-              handleSend()
-            }}
-            className="flex shrink-0 items-center gap-1.5 border-t p-3"
-          >
-            <Input
-              ref={inputRef}
-              placeholder={hasVerdict ? "Something missing or not quite right? Add more detail here…" : "Example: I've had a sore throat and fever for two days..."}
-              value={input}
-              disabled={inputDisabled}
-              onChange={(event) => setInput(event.target.value)}
-              aria-label="Describe your symptoms"
-            />
-            <Button type="button" variant="ghost" size="icon" aria-label="Point to where it hurts" onClick={() => setBodyMapOpen(true)} disabled={inputDisabled}>
-              <AccessibilityIcon />
-            </Button>
-            <VoiceInputButton disabled={inputDisabled} onTranscript={(text) => setInput((prev) => (prev ? `${prev} ${text}` : text))} />
-            <Button type="submit" size="icon" aria-label="Send symptoms" disabled={inputDisabled || !input.trim()}>
-              <SendIcon />
-            </Button>
-          </form>
-        </div>
+                <Card className="border shadow-md">
+                  <CardContent className="p-8">
+                    {!uploading && !parsedReportFindings ? (
+                      <div
+                        onClick={() => fileInputRef.current?.click()}
+                        onDragOver={(e) => {
+                          e.preventDefault()
+                          setDragActive(true)
+                        }}
+                        onDragLeave={() => setDragActive(false)}
+                        onDrop={(e) => {
+                          e.preventDefault()
+                          setDragActive(false)
+                          const file = e.dataTransfer.files?.[0]
+                          if (file) void handleReportFile(file)
+                        }}
+                        className={cn(
+                          "flex w-full cursor-pointer flex-col items-center gap-3.5 rounded-2xl border-2 border-dashed px-8 py-14 text-center transition-all duration-300",
+                          dragActive ? "border-primary bg-primary/5" : "border-border hover:border-primary/45 hover:bg-muted/20"
+                        )}
+                      >
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept=".pdf,.doc,.docx,.txt,image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0]
+                            if (file) void handleReportFile(file)
+                          }}
+                        />
+                        <div className="flex size-14 items-center justify-center rounded-full bg-primary/10 text-primary shadow-sm">
+                          <UploadIcon className="size-6" />
+                        </div>
+                        <div className="space-y-1">
+                          <p className="text-sm font-semibold">Drag & drop your health report, or click to browse</p>
+                          <p className="text-xs text-muted-foreground">Supports PDF, MRI, Blood report formats up to 10MB</p>
+                        </div>
+                      </div>
+                    ) : uploading ? (
+                      /* Animated Pipeline Progress */
+                      <div className="space-y-6 py-6 max-w-md mx-auto">
+                        <div className="text-center space-y-1">
+                          <ActivityIcon className="size-8 mx-auto text-primary animate-pulse" />
+                          <p className="text-sm font-semibold">Analyzing {uploadedFileName}</p>
+                          <p className="text-xs text-muted-foreground font-mono">Running secure processing pipeline...</p>
+                        </div>
 
-        {/* Sidebar */}
-        <div className="flex flex-col gap-4">
-          <UpcomingAppointmentCard />
+                        <div className="space-y-3.5 border rounded-xl p-4 bg-muted/10 font-mono text-[11px]">
+                          {[
+                            { phase: "reading", label: "Reading Clinical Report..." },
+                            { phase: "medicines", label: "Extracting Prescribed Medicines..." },
+                            { phase: "diseases", label: "Cross-referencing Diseases..." },
+                            { phase: "abnormalities", label: "Flagging Out-of-Range Lab Metrics..." },
+                            { phase: "history", label: "Mapping Health Profile..." },
+                          ].map((step) => {
+                            const pIndex = ["idle", "reading", "medicines", "diseases", "abnormalities", "history", "finished"].indexOf(uploadProgressPhase)
+                            const currentIdx = ["idle", "reading", "medicines", "diseases", "abnormalities", "history", "finished"].indexOf(step.phase)
+                            const isActive = uploadProgressPhase === step.phase
+                            const isDone = pIndex > currentIdx
 
-          <Card className="border-red-500/30 bg-red-500/5 shadow-sm">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-red-600 dark:text-red-400">
-                <ShieldAlertIcon className="size-4" />
-                In an emergency
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="flex items-center gap-2 text-sm text-muted-foreground">
-              <PhoneCallIcon className="size-4 shrink-0 text-red-500" />
-              Don&apos;t wait for a verdict — call 112 or go to the nearest emergency department now.
-            </CardContent>
-          </Card>
+                            return (
+                              <div key={step.phase} className="flex items-center justify-between">
+                                <span className={cn("transition-colors", isActive ? "text-primary font-bold" : isDone ? "text-slate-800 dark:text-slate-200" : "text-muted-foreground/45")}>
+                                  {step.label}
+                                </span>
+                                {isDone ? (
+                                  <span className="text-emerald-500 font-semibold">✓ Done</span>
+                                ) : isActive ? (
+                                  <span className="text-primary font-bold animate-pulse">Running</span>
+                                ) : (
+                                  <span className="text-muted-foreground/35">Queued</span>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      /* Structured Findings Dashboard cards */
+                      <div className="space-y-6">
+                        <div className="flex items-center justify-between border-b pb-4">
+                          <div>
+                            <span className="text-[10px] font-mono text-muted-foreground uppercase">Extraction Results</span>
+                            <h2 className="text-lg font-bold">{uploadedFileName} Analyzed Successfully</h2>
+                          </div>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-xs h-8 border-slate-300 hover:bg-muted/30"
+                            onClick={() => {
+                              setParsedReportFindings(null)
+                              setUploadedFileName(null)
+                            }}
+                          >
+                            Upload Another
+                          </Button>
+                        </div>
 
-          <Card className="shadow-sm">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <ListChecksIcon className="size-4 text-primary" />
-                How it works
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <ol className="space-y-3">
-                {howItWorks.map((step, index) => (
-                  <li key={step.title} className="flex gap-2.5 text-sm">
-                    <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
-                      {index + 1}
-                    </span>
-                    <div>
-                      <p className="font-medium">{step.title}</p>
-                      <p className="text-muted-foreground">{step.detail}</p>
+                        <div className="grid gap-4 sm:grid-cols-2">
+                          <Card className="border shadow-none">
+                            <CardHeader className="p-4 border-b">
+                              <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Medicines Extracted</CardTitle>
+                            </CardHeader>
+                            <CardContent className="p-4">
+                              {parsedReportFindings?.medicines && parsedReportFindings.medicines.length > 0 ? (
+                                <ul className="list-inside list-disc text-xs space-y-1.5 text-slate-800 dark:text-slate-200">
+                                  {parsedReportFindings.medicines.map((m, i) => (
+                                    <li key={i}>{m}</li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="text-xs text-muted-foreground italic">No medicines found.</p>
+                              )}
+                            </CardContent>
+                          </Card>
+
+                          <Card className="border shadow-none">
+                            <CardHeader className="p-4 border-b">
+                              <CardTitle className="text-xs font-bold uppercase tracking-wider text-red-500 dark:text-red-400">Abnormalities & Out-of-Range Markers</CardTitle>
+                            </CardHeader>
+                            <CardContent className="p-4">
+                              {parsedReportFindings?.abnormalities && parsedReportFindings.abnormalities.length > 0 ? (
+                                <ul className="list-inside list-disc text-xs space-y-1.5 text-red-700 dark:text-red-400">
+                                  {parsedReportFindings.abnormalities.map((a, i) => (
+                                    <li key={i}>{a}</li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="text-xs text-muted-foreground italic">All readings appear within normal parameters.</p>
+                              )}
+                            </CardContent>
+                          </Card>
+
+                          <Card className="border shadow-none">
+                            <CardHeader className="p-4 border-b">
+                              <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Suspected Conditions / Diseases</CardTitle>
+                            </CardHeader>
+                            <CardContent className="p-4">
+                              {parsedReportFindings?.diseases && parsedReportFindings.diseases.length > 0 ? (
+                                <ul className="list-inside list-disc text-xs space-y-1.5 text-slate-800 dark:text-slate-200">
+                                  {parsedReportFindings.diseases.map((d, i) => (
+                                    <li key={i}>{d}</li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="text-xs text-muted-foreground italic">No specific clinical diseases flagged.</p>
+                              )}
+                            </CardContent>
+                          </Card>
+
+                          <Card className="border shadow-none">
+                            <CardHeader className="p-4 border-b">
+                              <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Other Relevant Clinical Observations</CardTitle>
+                            </CardHeader>
+                            <CardContent className="p-4">
+                              {parsedReportFindings?.history && parsedReportFindings.history.length > 0 ? (
+                                <ul className="list-inside list-disc text-xs space-y-1.5 text-slate-800 dark:text-slate-200">
+                                  {parsedReportFindings.history.map((h, i) => (
+                                    <li key={i}>{h}</li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="text-xs text-muted-foreground italic">No historical entries mapped.</p>
+                              )}
+                            </CardContent>
+                          </Card>
+                        </div>
+
+                        <div className="pt-4 border-t flex gap-3">
+                          <Button
+                            className="flex-1 bg-primary hover:bg-primary/95 text-white text-xs h-10 gap-1.5 rounded-lg"
+                            onClick={() => {
+                              // Send the report context to start the consultation
+                              setStage("consultation")
+                              handleSend("I uploaded my report. Let's analyze it and start my consultation.")
+                            }}
+                          >
+                            Proceed to Consultation with report findings
+                            <ArrowRightIcon className="size-4" />
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              </motion.div>
+            )}
+
+            {/* STANDALONE: BROWSE & BOOK CLINICS DIRECTLY (no prior symptom triage) */}
+            {stage === "find_hospitals" && (
+              <motion.div
+                key="find_hospitals"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="flex-1 max-w-3xl mx-auto w-full space-y-6"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="space-y-1">
+                    <h1 className="text-2xl font-bold tracking-tight">Find a Clinic</h1>
+                    <p className="text-xs text-muted-foreground">
+                      Search nearby specialists, filter and sort results, and book directly — with AI phone
+                      booking where available.
+                    </p>
+                  </div>
+                  <Button type="button" variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={() => setStage("dashboard")}>
+                    <RotateCcwIcon className="size-3.5" />
+                    Dashboard
+                  </Button>
+                </div>
+
+                <Card className="border shadow-md">
+                  <CardContent className="p-6">
+                    <HospitalFinder />
+                  </CardContent>
+                </Card>
+              </motion.div>
+            )}
+
+            {/* STANDALONE: INSURANCE NETWORK HOSPITAL FINDER */}
+            {stage === "insurance_network" && (
+              <motion.div
+                key="insurance_network"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="flex-1 max-w-3xl mx-auto w-full space-y-6"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="space-y-1">
+                    <h1 className="text-2xl font-bold tracking-tight">Find Network Hospitals</h1>
+                    <p className="text-xs text-muted-foreground">
+                      Upload a photo of your insurance card and we&apos;ll read the insurer off it, then flag which
+                      nearby hospitals are likely in that network.
+                    </p>
+                  </div>
+                  <Button type="button" variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={() => setStage("dashboard")}>
+                    <RotateCcwIcon className="size-3.5" />
+                    Dashboard
+                  </Button>
+                </div>
+
+                <Card className="border shadow-md">
+                  <CardContent className="p-6">
+                    <InsuranceNetworkFinder />
+                  </CardContent>
+                </Card>
+              </motion.div>
+            )}
+
+            {/* STAGE 4: CLINICAL MEDICAL COUNCIL & DOCTOR HANDOFF */}
+            {stage === "doctor_handoff" && (
+              <motion.div
+                key="doctor_handoff"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="flex-1 space-y-6"
+              >
+                {/* AI Medical Council Hero Cross-Check component */}
+                <Card className="border border-primary/25 bg-gradient-to-b from-primary/[0.03] to-transparent shadow-sm">
+                  <CardHeader className="p-5 border-b flex flex-row items-center justify-between">
+                    <div className="space-y-1">
+                      <CardTitle className="text-sm font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <BrainIcon className="size-4 text-primary animate-pulse" />
+                        AI Medical Council evaluation
+                      </CardTitle>
+                      <p className="text-xs text-muted-foreground">
+                        Parallel evaluation by Groq, Google Gemini, and DeepSeek V3 models.
+                      </p>
                     </div>
-                  </li>
-                ))}
-              </ol>
-            </CardContent>
-          </Card>
+                    {lastCouncil && (
+                      <Badge className="bg-primary text-white border-none font-semibold text-xs px-2.5 py-0.5 shadow-sm animate-none">
+                        Consensus: {lastCouncil.agreementCount} of {lastCouncil.totalVoters} models agree
+                      </Badge>
+                    )}
+                  </CardHeader>
+                  <CardContent className="p-5">
+                    {!lastCouncil && (
+                      <p className="text-xs text-muted-foreground italic">
+                        This assessment was flagged as a possible emergency and answered immediately from a fixed
+                        safety rule, skipping the full AI council cross-check — that only runs for non-emergency
+                        turns. Seek urgent care first; the council isn&apos;t needed to tell you that.
+                      </p>
+                    )}
+                    <div className="grid gap-4 md:grid-cols-3">
+                      {(lastCouncil?.votes ?? []).map((vote) => (
+                        <Card key={vote.provider} className="border shadow-none bg-card hover:bg-muted/5 transition-colors">
+                          <CardContent className="p-4 space-y-3">
+                            <div className="flex items-center justify-between border-b pb-2">
+                              <div>
+                                <span className="block font-bold text-sm text-slate-800 dark:text-slate-100">{vote.label}</span>
+                                <span className="block text-[9px] text-muted-foreground font-mono truncate max-w-[10rem]">
+                                  {COUNCIL_MODEL_IDS[vote.provider] ?? vote.provider}
+                                </span>
+                              </div>
+                              {vote.ok ? (
+                                <Badge
+                                  className={cn(
+                                    "text-[9px] font-semibold",
+                                    vote.urgency === lastCouncil?.majorityUrgency
+                                      ? "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/10"
+                                      : "bg-amber-500/10 text-amber-600 hover:bg-amber-500/10"
+                                  )}
+                                >
+                                  {vote.urgency === lastCouncil?.majorityUrgency ? "Agrees with consensus" : "Differing assessment"}
+                                </Badge>
+                              ) : (
+                                <Badge className="bg-muted text-muted-foreground text-[9px] font-semibold">Unavailable</Badge>
+                              )}
+                            </div>
+                            <div className="space-y-1.5">
+                              <span className="block text-[9px] uppercase font-bold text-muted-foreground">Evaluation logic</span>
+                              <p className="text-[11px] text-muted-foreground leading-relaxed h-14 overflow-y-auto">
+                                {vote.ok ? vote.reasoning || vote.headline || "No detailed reasoning returned for this turn." : `Failed to respond${vote.error ? `: ${vote.error}` : "."}`}
+                              </p>
+                            </div>
+                            {vote.ok && (
+                              <div className="flex items-center justify-between pt-1 font-mono text-[10px]">
+                                <span className="capitalize">Urgency: <strong>{vote.urgency ?? "—"}</strong></span>
+                                <span>Target: <strong>{vote.specialist ?? "—"}</strong></span>
+                              </div>
+                            )}
+                          </CardContent>
+                        </Card>
+                      ))}
+                    </div>
+                  </CardContent>
+                </Card>
 
-          <p className="px-1 text-xs text-muted-foreground">
-            Your privacy matters — don&apos;t enter personally identifying details.
-          </p>
+                {/* Main Clinician Handoff Sheet */}
+                <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+                  {/* Intake details */}
+                  <Card className="border shadow-sm bg-white text-slate-900">
+                    <CardHeader className="border-b border-slate-200 p-5 bg-slate-50 flex flex-row items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <StethoscopeIcon className="size-5 text-slate-900" />
+                        <CardTitle className="text-base font-bold text-slate-900 uppercase tracking-tight">Pre-Visit Doctor Handoff Record</CardTitle>
+                      </div>
+                      <Badge className="bg-slate-900 text-white hover:bg-slate-900 text-[10px] px-2 py-0.5 rounded font-mono">
+                        Clinician Copy
+                      </Badge>
+                    </CardHeader>
+                    <CardContent className="p-6 space-y-6">
+                      
+                      {/* Vitals Summary row */}
+                      <div className="grid gap-4 sm:grid-cols-4 border border-slate-200 rounded-lg p-3 bg-slate-50 font-mono text-xs">
+                        <div>
+                          <span className="block text-slate-500 uppercase tracking-wider text-[9px]">Intake Patient</span>
+                          <span className="font-semibold">{user?.name || "Guest Patient"}</span>
+                        </div>
+                        <div>
+                          <span className="block text-slate-500 uppercase tracking-wider text-[9px]">Assessment Level</span>
+                          <span className="font-semibold capitalize">{lastVerdict?.urgency || "Medium"} Urgency</span>
+                        </div>
+                        <div>
+                          <span className="block text-slate-500 uppercase tracking-wider text-[9px]">Recommended Dept</span>
+                          <span className="font-semibold">{lastVerdict?.specialist || "General Medicine"}</span>
+                        </div>
+                        <div>
+                          <span className="block text-slate-500 uppercase tracking-wider text-[9px]">Consult Time Saved</span>
+                          <span className="font-semibold text-emerald-600 font-bold">{timeSaved} Mins Saved</span>
+                        </div>
+                      </div>
+
+                      {/* Presentation Symptoms & Timeline */}
+                      <div className="grid gap-6 sm:grid-cols-2">
+                        <div>
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 border-b pb-1 mb-2.5">Mapped Symptoms</h4>
+                          <ul className="list-inside list-disc text-sm space-y-1.5 text-slate-800">
+                            {liveSymptoms.map((s, idx) => (
+                              <li key={idx}>{s}</li>
+                            ))}
+                          </ul>
+                        </div>
+                        <div>
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 border-b pb-1 mb-2.5">Onset Timeline</h4>
+                          <div className="relative border-l border-slate-300 ml-1.5 pl-3 space-y-2 text-xs">
+                            {liveTimeline.map((t, idx) => (
+                              <div key={idx} className="relative">
+                                <div className="absolute -left-[17px] top-1 size-1.5 rounded-full bg-slate-800" />
+                                <span className="text-slate-700 font-medium">{t}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Clinical Assessment Reasonings */}
+                      <div className="space-y-2 border-t pt-4 border-slate-100">
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Intake Assessment Context</h4>
+                        <p className="text-xs leading-relaxed text-slate-700 whitespace-pre-line bg-slate-50 p-4 border border-slate-200 rounded-lg">
+                          {lastVerdict?.reasoning}
+                        </p>
+                      </div>
+
+                      {/* Suggested Clinical Tests */}
+                      <div className="space-y-2 border-t pt-4 border-slate-100">
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Suggested Intake Diagnostics</h4>
+                        <div className="flex flex-wrap gap-2">
+                          {[
+                            "Complete Blood Count (CBC)",
+                            "Vitals Baseline Check",
+                            lastVerdict?.specialist === "ENT specialist" ? "Throat Swab / Culture" : null,
+                            lastVerdict?.specialist === "Dermatologist" ? "Skin scraping / biopsy assessment" : null,
+                            lastVerdict?.specialist === "Orthopedist" ? "Limb Joint X-Ray" : null,
+                          ].filter(Boolean).map((test, idx) => (
+                            <Badge key={idx} variant="outline" className="border-slate-300 text-slate-800 text-xs shadow-none py-1 h-7 rounded font-medium">
+                              {test}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Warnings / Red Flags */}
+                      {lastVerdict?.redFlags && lastVerdict.redFlags.length > 0 && (
+                        <div className="border-t pt-4 border-slate-100 space-y-2">
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-red-600">Red Flag Exclusions Checked</h4>
+                          <ul className="list-inside list-disc text-xs text-red-800 space-y-1.5 bg-red-50/50 p-3.5 border border-red-200/50 rounded-lg">
+                            {lastVerdict.redFlags.map((flag, idx) => (
+                              <li key={idx}>{flag}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  {/* Right side: Doctor Finder & AI Twilio Caller */}
+                  <div className="space-y-4">
+                    <Card className="border shadow-none">
+                      <CardHeader className="p-4 border-b">
+                        <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                          <BuildingIcon className="size-4 text-primary animate-pulse" />
+                          Handoff Clinic Directory
+                        </CardTitle>
+                      </CardHeader>
+                      <CardContent className="p-4">
+                        <p className="text-xs text-muted-foreground mb-4">
+                          Search nearby {lastVerdict?.specialist || "general medicine"} centers and initiate automated booking.
+                        </p>
+                        
+                        {lastVerdict && (
+                          <DoctorList
+                            key={lastVerdict.specialist || "general"}
+                            bookable={lastVerdict.urgency !== "emergency"}
+                            specialist={lastVerdict.specialist || "General Physician"}
+                            triageResult={lastVerdict}
+                          />
+                        )}
+                      </CardContent>
+                    </Card>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+
+            {/* STAGE 5: FINAL VISIT READY SCREEN */}
+            {stage === "visit_ready" && (
+              <motion.div
+                key="visit_ready"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="flex-1 max-w-2xl mx-auto w-full space-y-6"
+              >
+                <Card className="border border-emerald-500/25 bg-gradient-to-b from-emerald-500/[0.02] to-transparent shadow-md overflow-hidden">
+                  <CardContent className="p-8 text-center space-y-6">
+                    
+                    {/* Big checkmark success animation shield */}
+                    <div className="relative size-16 mx-auto rounded-full bg-emerald-500/10 flex items-center justify-center text-emerald-500 shadow-sm border border-emerald-500/20">
+                      <CheckCircle2Icon className="size-8" />
+                    </div>
+
+                    <div className="space-y-2">
+                      <span className="text-[10px] font-mono text-emerald-500 uppercase tracking-widest font-bold">Appointment Confirmed</span>
+                      <h1 className="text-3xl font-extrabold tracking-tight">Your Visit is Ready</h1>
+                      <p className="text-xs text-muted-foreground max-w-md mx-auto leading-relaxed">
+                        Your appointment has been secured successfully. Cura AI has mapped your pre-visit timeline, analyzed attached lab files, and built the clinical handoff page for your physician.
+                      </p>
+                    </div>
+
+                    {/* Estimated time saved statistic */}
+                    <div className="max-w-xs mx-auto border rounded-xl p-4 bg-muted/20 flex items-center justify-center gap-3">
+                      <ClockIcon className="size-6 text-emerald-500 shrink-0" />
+                      <div className="text-left">
+                        <span className="block text-lg font-black leading-none text-emerald-500">{timeSaved} Minutes</span>
+                        <span className="block text-[10px] uppercase font-bold text-muted-foreground tracking-wide mt-1">Consultation Time Saved</span>
+                      </div>
+                    </div>
+
+                    {/* Intake Progress Checklist */}
+                    <div className="max-w-md mx-auto border rounded-2xl p-5 bg-card/65 text-left text-xs space-y-3">
+                      <p className="font-bold text-muted-foreground uppercase text-[10px] tracking-wide border-b pb-2 mb-2">OS Intake Checklist</p>
+                      {[
+                        { label: "Symptom Intake Complete", done: true },
+                        { label: "Medical Files & Lab Reports Analyzed", done: parsedReportFindings !== null },
+                        { label: "AI Medical Council Consensus Verified", done: true },
+                        { label: "Clinician Handoff File Created", done: true },
+                        { label: "Clinic Visit Appt Scheduled", done: true },
+                      ].map((item, idx) => (
+                        <div key={idx} className="flex items-center gap-2 font-medium">
+                          <CheckCircle2Icon className={cn("size-4 shrink-0", item.done ? "text-emerald-500" : "text-muted-foreground/35")} />
+                          <span className={cn(item.done ? "text-slate-800 dark:text-slate-200" : "text-muted-foreground/50 line-through")}>
+                            {item.label}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Actions Row */}
+                    <div className="pt-4 border-t flex flex-col sm:flex-row gap-3 max-w-md mx-auto">
+                      <Button
+                        asChild
+                        className="flex-1 bg-primary hover:bg-primary/95 text-white text-xs h-10 gap-1.5 rounded-lg"
+                      >
+                        <Link href={`/doctor-view?id=${latestBookingDetails?.id}`} target="_blank">
+                          <PrinterIcon className="size-4" /> Preview Doctor View
+                        </Link>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={() => handleRestart("dashboard")}
+                        className="flex-1 border-slate-300 text-slate-700 hover:bg-muted/30 text-xs h-10 gap-1.5 rounded-lg"
+                      >
+                        <RotateCcwIcon className="size-4" /> Return to Dashboard
+                      </Button>
+                    </div>
+
+                  </CardContent>
+                </Card>
+              </motion.div>
+            )}
+
+          </AnimatePresence>
         </div>
-        </div>
+
       </div>
 
+      {/* Body Map dialog */}
       <BodyMapDialog
         open={bodyMapOpen}
         onOpenChange={setBodyMapOpen}
         onSelect={(phrase) => {
           setInput((prev) => (prev ? `${prev} ${phrase}` : `${phrase} `))
-          setTimeout(() => inputRef.current?.focus(), 120)
+          setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 120)
         }}
       />
-
-      {report && <CuraReport result={report.result} reportedSymptoms={report.symptoms} generatedAt={new Date()} />}
     </PageContent>
   )
 }

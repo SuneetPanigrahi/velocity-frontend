@@ -11,6 +11,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.112.4",
     "@broberg/bodymap": "^0.2.4",
+    "@google/genai": "^2.13.0",
     "@tanstack/react-query": "^5.101.4",
     "@tanstack/react-table": "^8.21.3",
     "axios": "^1.18.1",
@@ -22,6 +23,7 @@
     "lucide-react": "^1.25.0",
     "next": "16.2.10",
     "next-themes": "^0.4.6",
+    "openai": "^6.48.0",
     "qrcode": "^1.5.4",
     "radix-ui": "^1.6.4",
     "react": "19.2.4",
