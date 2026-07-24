@@ -13,6 +13,7 @@ function PageContent({
   showChatbot = true,
   navbarTitle,
   navbarActions,
+  onNavbarTitleClick,
   sidebarItems,
   footer,
   className,
@@ -24,6 +25,7 @@ function PageContent({
   showChatbot?: boolean
   navbarTitle?: string
   navbarActions?: React.ReactNode
+  onNavbarTitleClick?: () => void
   sidebarItems?: AppSidebarItem[]
   footer?: React.ReactNode
   className?: string
@@ -34,6 +36,7 @@ function PageContent({
         <Navbar
           title={navbarTitle}
           actions={navbarActions}
+          onTitleClick={onNavbarTitleClick}
           showSidebarTrigger={showSidebar}
         />
       )}

@@ -339,4 +339,4 @@ function DoctorList({
   )
 }
 
-export { DoctorList }
+export { DoctorList, BookOnPractoButton }

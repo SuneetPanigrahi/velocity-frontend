@@ -1,10 +1,16 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { MicIcon, MicOffIcon } from "lucide-react"
+import { MicIcon, PauseIcon, PlayIcon, RotateCcwIcon, SquareIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+
+type Status = "idle" | "listening" | "paused"
+// What we asked the recognizer to do the last time we called .stop() — read inside `onend`,
+// since that event alone doesn't say why it ended (user pausing vs. stopping vs. us restarting
+// it for "start over").
+type PendingIntent = "stop" | "pause" | "restart" | null
 
 type Props = {
   disabled?: boolean
@@ -12,12 +18,16 @@ type Props = {
   // the caller decides what to do (fill the input box for review, per the product decision
   // to always let the user confirm before it reaches the LLM).
   onTranscript: (text: string) => void
+  // Clears whatever's already been dictated into the input — separate from onTranscript
+  // (which only ever appends) so "Start over" can wipe the slate instead of piling on.
+  onReset?: () => void
 }
 
-function VoiceInputButton({ disabled, onTranscript }: Props) {
-  const [listening, setListening] = useState(false)
+function VoiceInputButton({ disabled, onTranscript, onReset }: Props) {
+  const [status, setStatus] = useState<Status>("idle")
   const [supported, setSupported] = useState(true)
   const recognitionRef = useRef<SpeechRecognition | null>(null)
+  const pendingIntentRef = useRef<PendingIntent>(null)
 
   useEffect(() => {
     const SpeechRecognitionCtor = window.SpeechRecognition ?? window.webkitSpeechRecognition
@@ -47,44 +57,127 @@ function VoiceInputButton({ disabled, onTranscript }: Props) {
     }
     recognition.onerror = (event) => {
       console.error("[voice] recognition error", event.error)
-      setListening(false)
+      pendingIntentRef.current = null
+      setStatus("idle")
     }
-    recognition.onend = () => setListening(false)
+    // Fires whenever the recognizer stops, whether we asked it to (pause/stop/restart) or the
+    // browser did (silence timeout) — pendingIntentRef tells us which case this is.
+    recognition.onend = () => {
+      const intent = pendingIntentRef.current
+      pendingIntentRef.current = null
+      if (intent === "pause") {
+        setStatus("paused")
+      } else if (intent === "restart") {
+        onReset?.()
+        recognition.start()
+        setStatus("listening")
+      } else {
+        setStatus("idle")
+      }
+    }
 
     recognitionRef.current = recognition
     return () => recognition.abort()
-  }, [onTranscript])
+  }, [onTranscript, onReset])
 
-  function toggleListening() {
-    const recognition = recognitionRef.current
-    if (!recognition) return
-    if (listening) {
-      recognition.stop()
+  function start() {
+    recognitionRef.current?.start()
+    setStatus("listening")
+  }
+
+  function pause() {
+    pendingIntentRef.current = "pause"
+    recognitionRef.current?.stop()
+  }
+
+  function resume() {
+    recognitionRef.current?.start()
+    setStatus("listening")
+  }
+
+  function stop() {
+    if (status === "paused") {
+      // Already stopped browser-side (that's what "paused" means) — no need to call .stop()
+      // again, just leave the listening UI.
+      setStatus("idle")
+      return
+    }
+    pendingIntentRef.current = "stop"
+    recognitionRef.current?.stop()
+  }
+
+  function startOver() {
+    if (status === "listening") {
+      pendingIntentRef.current = "restart"
+      recognitionRef.current?.stop()
     } else {
-      setListening(true)
-      recognition.start()
+      // Paused — the recognizer is already stopped browser-side, so it's safe to clear and
+      // restart immediately without waiting on onend.
+      onReset?.()
+      recognitionRef.current?.start()
+      setStatus("listening")
     }
   }
 
   if (!supported) return null
 
+  if (status === "idle") {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button type="button" variant="ghost" size="icon" aria-label="Start voice input" onClick={start} disabled={disabled}>
+            <MicIcon />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Speak your symptoms</TooltipContent>
+      </Tooltip>
+    )
+  }
+
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          variant={listening ? "destructive" : "ghost"}
-          size="icon"
-          aria-label={listening ? "Stop voice input" : "Start voice input"}
-          onClick={toggleListening}
-          disabled={disabled}
-          className={listening ? "animate-pulse" : undefined}
-        >
-          {listening ? <MicOffIcon /> : <MicIcon />}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent>{listening ? "Stop listening" : "Speak your symptoms"}</TooltipContent>
-    </Tooltip>
+    <div className="flex items-center gap-1 rounded-full border border-border bg-muted/40 p-1">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={status === "paused" ? "Resume voice input" : "Pause voice input"}
+            onClick={status === "paused" ? resume : pause}
+            disabled={disabled}
+          >
+            {status === "paused" ? <PlayIcon className="size-3.5" /> : <PauseIcon className="size-3.5" />}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{status === "paused" ? "Resume" : "Pause"}</TooltipContent>
+      </Tooltip>
+
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="Start over" onClick={startOver} disabled={disabled}>
+            <RotateCcwIcon className="size-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Start over</TooltipContent>
+      </Tooltip>
+
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            variant="destructive"
+            size="icon-sm"
+            aria-label="Stop voice input"
+            onClick={stop}
+            disabled={disabled}
+            className={status === "listening" ? "animate-pulse" : undefined}
+          >
+            <SquareIcon className="size-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Done</TooltipContent>
+      </Tooltip>
+    </div>
   )
 }
 

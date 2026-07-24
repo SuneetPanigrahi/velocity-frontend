@@ -39,7 +39,7 @@ import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import { PageContent } from "@/components/page-content"
 import { BodyMapDialog } from "@/components/cura/body-map-dialog"
-import { DoctorList } from "@/components/cura/doctor-list"
+import { DoctorList, BookOnPractoButton } from "@/components/cura/doctor-list"
 import { HospitalFinder } from "@/components/cura/hospital-finder"
 import { InsuranceNetworkFinder } from "@/components/cura/insurance-network-finder"
 import { VoiceInputButton } from "@/components/cura/voice-input-button"
@@ -85,24 +85,56 @@ const COUNCIL_MODEL_IDS: Record<string, string> = {
 // question, which is open-ended and has no valid small set of answers. A generic "Yes / No /
 // Mild / Not sure" fallback used to show here regardless of fit, which read as nonsensical on
 // questions that aren't yes/no at all; better to show nothing than something wrong.
+function timeBasedGreeting(): string {
+  const hour = new Date().getHours()
+  if (hour < 12) return "Good Morning"
+  if (hour < 17) return "Good Afternoon"
+  return "Good Evening"
+}
+
 function computeMultipleChoices(messages: ChatMessage[]): string[] | null {
   const lastMsg = messages[messages.length - 1]
   if (!lastMsg || lastMsg.role !== "assistant" || !lastMsg.text) return null
   const q = lastMsg.text.toLowerCase()
-  if (q.includes("pain") || q.includes("hurt") || q.includes("injur")) {
+
+  // A numeric-scale ask ("on a scale of 0-10"), a duration/onset ask ("how long", "when did"),
+  // or a compound "...and have you noticed any other symptoms" don't reduce to a short list of
+  // canned answers — none of the buckets below actually address them. Matching "pain" is
+  // otherwise so broad it fires on questions like this even though they're not asking about
+  // pain quality at all. Better to fall through to the free-text box than show wrong chips.
+  if (/scale of|out of 10|how severe|rate (your|the) pain|when did|how long (have|has)|how many (days|weeks|hours)|other symptoms|additional symptoms|any other symptom/.test(q)) {
+    return null
+  }
+
+  // Checked in order from most to least specific — a bare "hurt"/"injur" is common phrasing
+  // across several categories ("hurt to swallow", "hurt your knee"), so it's only treated as a
+  // pain-quality signal once none of the more specific categories below have already matched.
+  const asksPainQuality =
+    /(kind|type) of pain|describe the pain|pain feel like/.test(q) ||
+    (q.includes("sharp") && q.includes("dull")) ||
+    (q.includes("constant") && q.includes("throbbing"))
+  const asksThroat = q.includes("throat") || q.includes("swallow") || q.includes("cough")
+  const asksFever = q.includes("fever") || q.includes("temp") || q.includes("chills")
+  const asksRash = q.includes("rash") || q.includes("itch") || q.includes("skin")
+  const asksJoint = q.includes("knee") || q.includes("joint") || q.includes("shoulder") || q.includes("back")
+
+  if (asksPainQuality) {
     return ["Sharp / stabbing pain", "Dull / aching pain", "Constant throbbing", "Only hurts when touched"]
   }
-  if (q.includes("throat") || q.includes("swallow") || q.includes("cough")) {
+  if (asksThroat) {
     return ["Hurts to swallow", "Dry tickling cough", "Severe throat swelling", "No trouble swallowing"]
   }
-  if (q.includes("fever") || q.includes("temp") || q.includes("cold")) {
+  if (asksFever) {
     return ["High fever (above 101°F)", "Mild fever (<100°F)", "No fever, just chills", "Started today"]
   }
-  if (q.includes("rash") || q.includes("itch") || q.includes("skin")) {
+  if (asksRash) {
     return ["Highly itchy & red", "Blistering / painful", "Spreading quickly", "Started dry / flaking"]
   }
-  if (q.includes("knee") || q.includes("joint") || q.includes("shoulder") || q.includes("back")) {
+  if (asksJoint) {
     return ["Inability to bear weight", "Stiff in the morning", "Sharp pain on movement", "Swelling & warmth"]
+  }
+  if (q.includes("pain") || q.includes("hurt") || q.includes("injur")) {
+    return ["Sharp / stabbing pain", "Dull / aching pain", "Constant throbbing", "Only hurts when touched"]
   }
   return null
 }
@@ -161,6 +193,12 @@ export default function Home() {
   const bottomRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // Snapshot of the most recent appointment id at the moment doctor_handoff is entered — lets
+  // the auto-advance effect below tell "a booking already existed from a past session" (do
+  // nothing) apart from "a booking just completed on this screen" (advance to visit_ready).
+  // Without this, anyone with a prior appointment in local storage skips doctor_handoff
+  // entirely the instant they land on it, since latestBookingDetails is never null for them.
+  const bookingBaselineIdRef = useRef<string | null>(null)
 
   // Autoscroll consultation chat
   useEffect(() => {
@@ -178,8 +216,7 @@ export default function Home() {
   // any handler here — the only way this component learns about it is by reacting to the
   // appointments store (an external system) changing, which is exactly what an effect is for.
   useEffect(() => {
-    if (latestBookingDetails && stage === "doctor_handoff") {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- reacting to the appointments store changing, not deriving local render state
+    if (latestBookingDetails && stage === "doctor_handoff" && latestBookingDetails.id !== bookingBaselineIdRef.current) {
       setStage("visit_ready")
     }
   }, [latestBookingDetails, stage])
@@ -247,6 +284,7 @@ export default function Home() {
 
         // Transition to Doctor Handoff automatically
         setTimeout(() => {
+          bookingBaselineIdRef.current = latestBookingDetails?.id ?? null
           setStage("doctor_handoff")
         }, 1500)
       }
@@ -279,6 +317,7 @@ export default function Home() {
         text: `${VERDICT_MARKER} ${emergency.headline}`,
         verdict: emergency
       }])
+      bookingBaselineIdRef.current = latestBookingDetails?.id ?? null
       setStage("doctor_handoff")
       return
     }
@@ -372,6 +411,7 @@ export default function Home() {
       showFooter={false}
       showChatbot={false}
       navbarTitle="Pre-visit"
+      onNavbarTitleClick={() => handleRestart("dashboard")}
       navbarActions={
         <div className={cn("flex items-center gap-2 transition-opacity duration-300", mounted ? "opacity-100" : "opacity-0")}>
           <Button asChild variant="ghost" size="sm" className="gap-1.5 text-xs text-muted-foreground hover:text-foreground">
@@ -486,7 +526,9 @@ export default function Home() {
                         <SparklesIcon className="size-3" /> Pre-Visit Clinical OS
                       </Badge>
                       <h1 className="text-3xl font-extrabold tracking-tight text-foreground sm:text-4xl">
-                        Good Morning, {user ? user.name.split(" ")[0] : "Guest"}
+                        {/* "Good Morning" until mount to match the server-rendered markup — the
+                            real, time-of-day-correct greeting swaps in right after hydration. */}
+                        {mounted ? timeBasedGreeting() : "Good Morning"}, {user ? user.name.split(" ")[0] : "Guest"}
                       </h1>
                       <p className="text-muted-foreground text-sm leading-relaxed">
                         Prepare yourself and your doctor for your next consultation. Let&apos;s build an accurate diagnostic handoff together.
@@ -758,7 +800,7 @@ export default function Home() {
                   <div className="border-b bg-muted/20 px-5 py-4 flex flex-col gap-2 shrink-0">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-mono text-muted-foreground">Guided Clinical Interview</span>
-                      <span className="font-semibold text-primary">Question {Math.max(1, messages.filter(m => m.role === 'assistant').length)} of 8 (Estimated)</span>
+                      <span className="font-semibold text-primary">Question {Math.max(1, messages.filter(m => m.role === 'assistant').length)} of 20 (Estimated)</span>
                     </div>
                     <Progress value={Math.min(100, (messages.filter(m => m.role === 'assistant').length / 8) * 100)} className="h-1.5 bg-muted" />
                   </div>
@@ -768,7 +810,7 @@ export default function Home() {
                     {/* Render standard history for transparency but hide if chat is too long */}
                     <div className="space-y-4 opacity-75">
                       {messages.slice(0, -1).map((msg, i) => (
-                        <div key={i} className={cn("flex items-start gap-2 max-w-[85%] text-xs", msg.role === "user" ? "ml-auto justify-end bg-primary/10 p-2.5 rounded-2xl rounded-tr-sm text-primary-foreground bg-primary" : "justify-start bg-muted p-2.5 rounded-2xl rounded-tl-sm")}>
+                        <div key={i} className={cn("flex w-fit max-w-[85%] items-start gap-2 text-xs", msg.role === "user" ? "ml-auto justify-end bg-primary/10 p-2.5 rounded-2xl rounded-tr-sm text-primary-foreground bg-primary" : "justify-start bg-muted p-2.5 rounded-2xl rounded-tl-sm")}>
                           <p>{msg.text.startsWith(VERDICT_MARKER) ? msg.text.substring(VERDICT_MARKER.length).trim() : msg.text}</p>
                         </div>
                       ))}
@@ -856,7 +898,11 @@ export default function Home() {
                       onChange={(e) => setInput(e.target.value)}
                       className="text-xs h-10 border shadow-none"
                     />
-                    <VoiceInputButton disabled={thinking} onTranscript={(text) => setInput((p) => (p ? `${p} ${text}` : text))} />
+                    <VoiceInputButton
+                      disabled={thinking}
+                      onTranscript={(text) => setInput((p) => (p ? `${p} ${text}` : text))}
+                      onReset={() => setInput("")}
+                    />
                     <Button type="submit" size="icon" disabled={thinking || !input.trim()} className="size-10 bg-primary hover:bg-primary/95 text-white">
                       <SendIcon className="size-4" />
                     </Button>
@@ -892,6 +938,38 @@ export default function Home() {
                           </Badge>
                         </div>
                       </div>
+
+                      {/* Emergency quick actions — don't make someone whose live assessment
+                          already reads "Emergency" keep answering interview questions before
+                          they can call for help or find a hospital; surface the same actions
+                          the final Clinical Handoff screen has, right here, immediately. */}
+                      {liveUrgency === "emergency" && (
+                        <div className="space-y-2.5 rounded-xl border-2 border-red-500/40 bg-red-500/10 p-3.5">
+                          <div className="flex items-center gap-1.5 text-red-700 dark:text-red-400">
+                            <ShieldAlertIcon className="size-4 shrink-0" />
+                            <span className="text-xs font-bold uppercase tracking-wide">Don&apos;t wait — get help now</span>
+                          </div>
+                          <div className="flex flex-col gap-2 [&>button]:w-full [&>a]:w-full">
+                            <Button asChild size="sm" className="gap-1.5 bg-red-600 text-white hover:bg-red-600/90">
+                              <a href="tel:112">
+                                <PhoneCallIcon className="size-3.5" />
+                                Call 112 now
+                              </a>
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="gap-1.5 border-red-500/40 text-red-700 dark:text-red-400"
+                              onClick={() => setStage("find_hospitals")}
+                            >
+                              <BuildingIcon className="size-3.5" />
+                              Show hospitals nearby
+                            </Button>
+                            <BookOnPractoButton specialist={liveSpecialist || "Emergency"} cachedCity={null} onCityResolved={() => {}} />
+                          </div>
+                        </div>
+                      )}
 
                       {/* Specialist */}
                       <div>
@@ -1174,10 +1252,10 @@ export default function Home() {
                       booking where available.
                     </p>
                   </div>
-                  <Button type="button" variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={() => setStage("dashboard")}>
+                  {/* <Button type="button" variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={() => setStage("dashboard")}>
                     <RotateCcwIcon className="size-3.5" />
                     Dashboard
-                  </Button>
+                  </Button> */}
                 </div>
 
                 <Card className="border shadow-md">
@@ -1205,10 +1283,10 @@ export default function Home() {
                       nearby hospitals are likely in that network.
                     </p>
                   </div>
-                  <Button type="button" variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={() => setStage("dashboard")}>
+                  {/* <Button type="button" variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={() => setStage("dashboard")}>
                     <RotateCcwIcon className="size-3.5" />
                     Dashboard
-                  </Button>
+                  </Button> */}
                 </div>
 
                 <Card className="border shadow-md">
@@ -1228,6 +1306,30 @@ export default function Home() {
                 exit={{ opacity: 0, y: -15 }}
                 className="flex-1 space-y-6"
               >
+                {/* Emergency warning — the one thing an emergency-flagged patient actually needs
+                    to see first. lastVerdict.nextAction already carries the real "call 112 /
+                    go to the nearest ER" instruction; it just wasn't being rendered anywhere. */}
+                {lastVerdict?.urgency === "emergency" && (
+                  <div className="flex flex-col gap-3 rounded-2xl border-2 border-red-500/40 bg-red-500/10 p-5 sm:flex-row sm:items-start">
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-red-500/15 text-red-600 dark:text-red-400">
+                      <ShieldAlertIcon className="size-5" />
+                    </div>
+                    <div className="space-y-1.5">
+                      <h2 className="text-sm font-bold uppercase tracking-wide text-red-700 dark:text-red-400">
+                        {lastVerdict.headline}
+                      </h2>
+                      <p className="text-sm font-medium text-red-800 dark:text-red-300">{lastVerdict.nextAction}</p>
+                      <a
+                        href="tel:112"
+                        className="inline-flex items-center gap-1.5 text-sm font-bold text-red-700 hover:underline dark:text-red-400"
+                      >
+                        <PhoneCallIcon className="size-4" />
+                        Call 112 now
+                      </a>
+                    </div>
+                  </div>
+                )}
+
                 {/* AI Medical Council Hero Cross-Check component */}
                 <Card className="border border-primary/25 bg-gradient-to-b from-primary/[0.03] to-transparent shadow-sm">
                   <CardHeader className="p-5 border-b flex flex-row items-center justify-between">
@@ -1466,9 +1568,9 @@ export default function Home() {
                       {[
                         { label: "Symptom Intake Complete", done: true },
                         { label: "Medical Files & Lab Reports Analyzed", done: parsedReportFindings !== null },
-                        { label: "AI Medical Council Consensus Verified", done: true },
+                        { label: "AI Medical Council Consensus Verified", done: !!lastCouncil },
                         { label: "Clinician Handoff File Created", done: true },
-                        { label: "Clinic Visit Appt Scheduled", done: true },
+                        { label: "Clinic Visit Appt Scheduled", done: latestBookingDetails?.summary.status === "success" },
                       ].map((item, idx) => (
                         <div key={idx} className="flex items-center gap-2 font-medium">
                           <CheckCircle2Icon className={cn("size-4 shrink-0", item.done ? "text-emerald-500" : "text-muted-foreground/35")} />
