@@ -5,6 +5,7 @@ import Link from "next/link"
 import {
   AccessibilityIcon,
   CalendarCheckIcon,
+  FileTextIcon,
   HeartPulseIcon,
   InfoIcon,
   ListChecksIcon,
@@ -32,6 +33,7 @@ import { VoiceInputButton } from "@/components/cura/voice-input-button"
 import { disclaimer, examplePrompts, getEmergencyResult, VERDICT_MARKER, type ChatTurn, type TriageResult } from "@/lib/cura"
 import type { CouncilResult, TurnVote } from "@/lib/multi-llm-turn"
 import { useAppointments } from "@/lib/appointment-storage"
+import { useDocumentHistory } from "@/lib/document-storage"
 import { stripMarkdown } from "@/lib/text"
 import { cn } from "@/lib/utils"
 import { useAuthStore } from "@/stores/auth-store"
@@ -121,6 +123,7 @@ export default function Home() {
 
   const lastMessage = messages[messages.length - 1]
   const appointmentCount = useAppointments().length
+  const documentCount = useDocumentHistory().length
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
   // Appointment count and signed-in state both come from client-only persisted storage
@@ -256,6 +259,17 @@ export default function Home() {
               {appointmentCount > 0 && (
                 <Badge className="h-4.5 min-w-4.5 justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground">
                   {appointmentCount}
+                </Badge>
+              )}
+            </Link>
+          </Button>
+          <Button asChild variant="ghost" size="sm" className="gap-1.5">
+            <Link href="/documents">
+              <FileTextIcon className="size-3.5" />
+              My reports
+              {documentCount > 0 && (
+                <Badge className="h-4.5 min-w-4.5 justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground">
+                  {documentCount}
                 </Badge>
               )}
             </Link>
