@@ -11,12 +11,17 @@ function Navbar({
   showSidebarTrigger = false,
   actions,
   className,
+  onTitleClick,
 }: {
   title?: string
   href?: string
   showSidebarTrigger?: boolean
   actions?: React.ReactNode
   className?: string
+  // For pages that render their own client-side "stage" at `href` (e.g. the home dashboard) —
+  // clicking the logo while already on that route is a no-op navigation-wise, so this lets the
+  // page also reset its own state back to the default view.
+  onTitleClick?: () => void
 }) {
   return (
     <header
@@ -26,7 +31,7 @@ function Navbar({
       )}
     >
       {showSidebarTrigger && <SidebarTrigger className="-ml-1.5" />}
-      <Link href={href} className="flex items-center gap-2 font-heading text-sm font-semibold tracking-tight">
+      <Link href={href} onClick={onTitleClick} className="flex items-center gap-2 font-heading text-sm font-semibold tracking-tight">
         <Image src="/logo-icon.png" alt="" width={24} height={24} className="size-6 shrink-0" priority />
         {title}
       </Link>
