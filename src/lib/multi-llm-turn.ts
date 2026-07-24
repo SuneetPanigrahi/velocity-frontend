@@ -15,6 +15,11 @@ export type CouncilVote = {
   ok: boolean;
   urgency: Urgency | null;
   specialist: string | null;
+  // The model's own reasoning/headline for this turn — carried through from TurnVote.result
+  // (already computed, just previously discarded here) so the UI can show each model's real
+  // words instead of fabricating a summary.
+  reasoning: string | null;
+  headline: string | null;
   error?: string;
 };
 
@@ -67,8 +72,25 @@ const geminiTurnSchema = {
     redFlags: { type: "array", items: { type: "string" } },
     nextAction: { type: "string" },
     disclaimer: { type: "string" },
+    symptoms: { type: "array", items: { type: "string" } },
+    timeline: { type: "array", items: { type: "string" } },
+    medicalHistory: { type: "array", items: { type: "string" } },
+    reportFindings: { type: "array", items: { type: "string" } },
   },
-  required: ["done", "urgency", "specialist", "headline", "reasoning", "redFlags", "nextAction", "disclaimer"],
+  required: [
+    "done",
+    "urgency",
+    "specialist",
+    "headline",
+    "reasoning",
+    "redFlags",
+    "nextAction",
+    "disclaimer",
+    "symptoms",
+    "timeline",
+    "medicalHistory",
+    "reportFindings",
+  ],
 };
 
 function buildChatMessages(conversation: ChatTurn[], reminder: string | null) {
@@ -121,6 +143,10 @@ function salvagePartialResult(rawJson: string): TriageResult | null {
       redFlags: [],
       nextAction: "",
       disclaimer,
+      symptoms: [],
+      timeline: [],
+      medicalHistory: [],
+      reportFindings: [],
       ...partial,
     };
     const parsed = triageResultSchema.safeParse(withDefaults);
@@ -301,6 +327,8 @@ export function toCouncilResult(consensus: TurnConsensus): CouncilResult {
       ok: vote.ok,
       urgency: vote.result?.urgency ?? null,
       specialist: vote.result?.specialist ?? null,
+      reasoning: vote.result?.reasoning || null,
+      headline: vote.result?.headline || null,
       error: vote.error,
     })),
   };

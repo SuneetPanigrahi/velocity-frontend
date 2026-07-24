@@ -19,6 +19,10 @@ export const triageResultSchema = z.object({
   redFlags: z.array(z.string()),
   nextAction: z.string(),
   disclaimer: z.string(),
+  symptoms: z.array(z.string()).default([]),
+  timeline: z.array(z.string()).default([]),
+  medicalHistory: z.array(z.string()).default([]),
+  reportFindings: z.array(z.string()).default([]),
 });
 
 export type TriageResult = z.infer<typeof triageResultSchema>;
@@ -104,12 +108,17 @@ const scenarios: Record<ScenarioId, Scenario> = {
 
 // Any match here means "seek emergency care" — checked before scenario matching so a red
 // flag mentioned alongside an ordinary symptom (e.g. "sore throat and chest pain") still escalates.
+// Each pattern matches "chest" and a pain-descriptor within a short window of each other, in
+// either order — a plain "chest (pain|pressure|...)" adjacency check misses how people actually
+// phrase it ("pain in my chest", "my chest hurts", "chest feels tight").
+const CHEST_SYMPTOM_WORDS = "pain|pressure|tightness|tight|squeezing|squeeze|hurt|hurts|hurting|ache|aches|aching|crushing|heavy|heaviness|burning"
 const emergencyPatterns = [
-  /chest (pain|pressure|tightness|tight|squeezing)/,
-  /(face droop|facial droop|slurred speech|speech (is )?slurred|one.side weakness|sudden weakness)/,
-  /(can.?t breathe|cannot breathe|severe (shortness of breath|breathing difficulty)|gasping|choking)/,
+  new RegExp(`chest[\\s\\S]{0,25}(${CHEST_SYMPTOM_WORDS})`),
+  new RegExp(`(${CHEST_SYMPTOM_WORDS})[\\s\\S]{0,25}chest`),
+  /(face droop|facial droop|drooping face|slurred speech|speech (is )?slurred|can.?t speak|one.side weakness|sudden weakness|arm weakness|weak(ness)? on one side)/,
+  /(can.?t breathe|cannot breathe|can.?t catch (my |his |her |their )?breath|trouble breathing|struggling to breathe|severe (shortness of breath|breathing difficulty)|gasping|choking)/,
   /(heavy bleeding|bleeding (won.?t|will not|cannot|can.?t) stop|uncontrolled bleeding)/,
-  /(unconscious|passed out|pass out|fainted|fainting)/,
+  /(unconscious|passed out|pass out|fainted|fainting|collapsed)/,
   /(anaphylaxis|throat (is )?closing|swollen (lips|tongue|throat)|lip swelling|tongue swelling)/,
 ];
 const scenarioPatterns: Array<{ id: ScenarioId; pattern: RegExp }> = [
@@ -163,7 +172,12 @@ Rules:
 - Have a natural back-and-forth: ask one focused clarifying question at a time, briefly acknowledging what the user just told you before asking the next thing. Once you've asked at least ${MIN_FOLLOWUP_QUESTIONS} questions, let the remaining number depend on the case — simple, low-risk symptoms may need nothing further; vague, evolving, or ambiguous symptoms may need more. Never ask more than ${MAX_FOLLOWUP_QUESTIONS} questions total.
 - Ask about one thing at a time. Do not bundle multiple unrelated symptoms into a single checklist-style question.
 - Once you've asked at least ${MIN_FOLLOWUP_QUESTIONS} questions, stop asking and give your final verdict as soon as you can confidently rule out emergencies and identify the likely specialist and urgency — don't pad the conversation with unnecessary questions just to reach a higher count.
-- Every response is a single JSON object with EVERY key from the schema present — "done", "urgency", "specialist", "headline", "reasoning", "redFlags", "nextAction", "disclaimer" — even the ones this stage doesn't need yet. A key is never omitted: use "" for an unused text field and [] for an unused list, never leave the key out entirely.
+- Every response is a single JSON object with EVERY key from the schema present — "done", "urgency", "specialist", "headline", "reasoning", "redFlags", "nextAction", "disclaimer", "symptoms", "timeline", "medicalHistory", "reportFindings" — even the ones this stage doesn't need yet. A key is never omitted: use "" for an unused text field and [] for an unused list, never leave the key out entirely.
+  - At every turn (including during the clarifying questions phase), dynamically extract and update the following:
+    - "symptoms": an array of simple strings naming all symptoms the patient has mentioned so far (e.g. ["Fever", "Sore throat", "Difficulty breathing"]).
+    - "timeline": an array of strings detailing the progression and onset of symptoms (e.g. ["3 Days Ago: Fever started", "Yesterday: Developed a sore throat", "Now: Feeling chest pressure"]). Keep it concise but professional.
+    - "medicalHistory": an array of strings outlining the patient's existing chronic conditions, medications, allergies, or other clinical histories if mentioned (e.g. ["Asthma", "Taking Metformin", "Allergic to Penicillin"]).
+    - "reportFindings": an array of strings detailing key findings extracted from any uploaded medical reports mentioned by the patient.
   - While still gathering information, set "done" to false and put your acknowledgment plus your next question in "headline" (keep it to 1-2 short sentences, conversational, not clinical). Still fill "urgency" with your best current estimate and "specialist" with your best current guess (or null). "reasoning", "redFlags", and "nextAction" aren't shown to the user yet at this stage — set "reasoning" to a brief one-line note on what's still being assessed, and "redFlags" to [] and "nextAction" to "" (present as empty, not omitted).
   - Once ready, set "done" to true and give your final verdict: "headline" is a short verdict summary (not a question), "reasoning" explains it briefly, "redFlags" lists warning signs to watch for, "nextAction" is the concrete next step.
 - Ground every answer only in what the user told you. Never invent symptoms.

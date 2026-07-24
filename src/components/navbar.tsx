@@ -1,3 +1,4 @@
+import Image from "next/image"
 import Link from "next/link"
 
 import { ModeToggle } from "@/components/mode-toggle"
@@ -25,7 +26,8 @@ function Navbar({
       )}
     >
       {showSidebarTrigger && <SidebarTrigger className="-ml-1.5" />}
-      <Link href={href} className="font-heading text-sm font-semibold tracking-tight">
+      <Link href={href} className="flex items-center gap-2 font-heading text-sm font-semibold tracking-tight">
+        <Image src="/logo-icon.png" alt="" width={24} height={24} className="size-6 shrink-0" priority />
         {title}
       </Link>
       <div className="ml-auto flex items-center gap-2">

@@ -81,6 +81,18 @@ function CallBookingDialog({ open, onOpenChange, doctor, hospitalId, specialist,
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
   }, [transcript])
 
+  // Back to the form, not straight to another call — the patient name/date/time are still
+  // filled in from last time, but a failed call often means the clinic wants a different slot,
+  // so let them adjust before retrying rather than resubmitting the exact thing that just failed.
+  function retryCall() {
+    setStage("form")
+    setCallId(null)
+    setTranscript([])
+    setSummary(null)
+    setConfirmedAt(null)
+    setStartError(null)
+  }
+
   async function startCall() {
     setStarting(true)
     setStartError(null)
@@ -206,9 +218,17 @@ function CallBookingDialog({ open, onOpenChange, doctor, hospitalId, specialist,
                 )}
 
                 {stage === "done" && (
-                  <Button variant="outline" onClick={() => onOpenChange(false)}>
-                    Close
-                  </Button>
+                  <div className="flex gap-2">
+                    {summary?.status === "failed" && (
+                      <Button onClick={retryCall} className="flex-1 gap-1.5">
+                        <PhoneCallIcon className="size-4" />
+                        Call again
+                      </Button>
+                    )}
+                    <Button variant="outline" onClick={() => onOpenChange(false)} className={cn(summary?.status === "failed" && "flex-1")}>
+                      Close
+                    </Button>
+                  </div>
                 )}
               </div>
             )}
